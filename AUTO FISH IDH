@@ -1,0 +1,501 @@
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local VirtualInputManager = game:GetService("VirtualInputManager")
+
+local LocalPlayer = Players.LocalPlayer
+local PlayerGui = LocalPlayer:WaitForChild("PlayerGui")
+
+local RodRemote = ReplicatedStorage:WaitForChild("Events"):WaitForChild("RemoteEvent"):WaitForChild("Rod")
+local SellFishRemote = ReplicatedStorage:WaitForChild("Events"):WaitForChild("RemoteFunction"):WaitForChild("SellFish")
+
+local ReelingGui = PlayerGui:WaitForChild("Reeling")
+local MainFrame = ReelingGui:WaitForChild("MainFrame")
+local Frame = MainFrame:WaitForChild("Frame")
+local WhiteBar = Frame:WaitForChild("WhiteBar")
+local RedBar = Frame:WaitForChild("RedBar")
+
+-- Mulai dalam keadaan OFF saat inject
+_G.AutoFishEnabled = false
+_G.AutoSellEnabled = false
+
+local SellThreshold = 10
+local fishCaughtCount = 0
+local isHolding = false
+local isSelling = false
+local updateUI: (() -> ())? = nil
+
+-- ===========================
+-- Helper: Buka Popup Bawaan FISH SELLER
+-- ===========================
+local function setGuiVisibleChain(target: Instance?, visible: boolean)
+	local current: Instance? = target
+	while current and current ~= PlayerGui do
+		if current:IsA("ScreenGui") then
+			current.Enabled = visible
+		elseif current:IsA("GuiObject") then
+			current.Visible = visible
+		end
+		current = current.Parent
+	end
+end
+
+local function openNativeSellPopup(): boolean
+	local exactSellGui = PlayerGui:FindFirstChild("SellFish")
+	if exactSellGui then
+		setGuiVisibleChain(exactSellGui, true)
+		local main = exactSellGui:FindFirstChild("MainFrame")
+		if main and main:IsA("GuiObject") then
+			main.Visible = true
+		end
+		return true
+	end
+
+	-- Fallback cari GUI / Frame bawaan yang mengandung teks "fish seller" atau "sell all fish"
+	for _, gui in ipairs(PlayerGui:GetChildren()) do
+		if gui:IsA("ScreenGui") and gui.Name ~= "AutoFishMenuGui" then
+			for _, desc in ipairs(gui:GetDescendants()) do
+				if (desc:IsA("TextLabel") or desc:IsA("TextButton")) then
+					local txt = string.lower(desc.Text)
+					if string.find(txt, "fish seller") or string.find(txt, "sell all fish") then
+						local container = desc.Parent
+						while container and container.Parent ~= gui and container.Parent ~= PlayerGui do
+							if container:IsA("Frame") and (string.find(string.lower(container.Name), "main") or string.find(string.lower(container.Name), "seller")) then
+								break
+							end
+							container = container.Parent
+						end
+						setGuiVisibleChain(container or desc, true)
+						return true
+					end
+				end
+			end
+		end
+	end
+
+	return false
+end
+
+-- ===========================
+-- Helper: Inventory & Sell Fish
+-- ===========================
+local function getInventoryFishCount()
+	local count = 0
+	local bp = LocalPlayer:FindFirstChild("Backpack")
+	local char = LocalPlayer.Character
+	for _, container in ipairs({bp, char}) do
+		if container then
+			for _, item in ipairs(container:GetChildren()) do
+				if item:IsA("Tool")
+					and not string.find(string.lower(item.Name), "rod")
+					and not string.find(string.lower(item.Name), "pickaxe") then
+					count += 1
+				end
+			end
+		end
+	end
+	return count
+end
+
+local function sellFishAction()
+	local sellGui = PlayerGui:FindFirstChild("SellFish")
+	local sellList = sellGui and sellGui:FindFirstChild("MainFrame") and sellGui.MainFrame:FindFirstChild("SellList")
+
+	local soldCount = 0
+	if sellList then
+		for _, btn in ipairs(sellList:GetChildren()) do
+			if btn:IsA("ImageButton") then
+				local fishName = btn.Name
+				local ok = pcall(function()
+					SellFishRemote:InvokeServer("SellFish", fishName)
+				end)
+				if ok then
+					soldCount += 1
+				end
+				task.wait(0.08)
+			end
+		end
+	else
+		pcall(function()
+			SellFishRemote:InvokeServer("SellFish", "Sell this fish")
+		end)
+	end
+	return soldCount
+end
+
+-- ===========================
+-- Helper: Rod & Mouse Hold
+-- ===========================
+local function getRodTool()
+	local char = LocalPlayer.Character
+	if char then
+		local t = char:FindFirstChildOfClass("Tool")
+		if t and string.find(string.lower(t.Name), "rod") then
+			return t
+		end
+	end
+
+	local bp = LocalPlayer:FindFirstChild("Backpack")
+	if bp then
+		for _, item in ipairs(bp:GetChildren()) do
+			if item:IsA("Tool") and string.find(string.lower(item.Name), "rod") then
+				return item
+			end
+		end
+	end
+
+	return nil
+end
+
+local function equipRod()
+	local char = LocalPlayer.Character
+	local humanoid = char and char:FindFirstChildOfClass("Humanoid")
+	local currentTool = char and char:FindFirstChildOfClass("Tool")
+	if currentTool and string.find(string.lower(currentTool.Name), "rod") then
+		return currentTool
+	end
+
+	local rod = getRodTool()
+	if rod and humanoid then
+		humanoid:EquipTool(rod)
+		task.wait(0.4)
+		return rod
+	end
+
+	return nil
+end
+
+local function updateHold(desired: boolean)
+	if desired == isHolding then
+		return
+	end
+	isHolding = desired
+
+	local camera = workspace.CurrentCamera
+	if not camera then
+		return
+	end
+
+	local mousePos = Vector2.new(camera.ViewportSize.X * 0.5, camera.ViewportSize.Y * 0.5)
+	VirtualInputManager:SendMouseButtonEvent(mousePos.X, mousePos.Y, 0, desired, game, 0)
+end
+
+-- ===========================
+-- UI: Judul, Minimize (Tap Only), Hide [M], ON/OFF, Popup Sell Fish, & Counter
+-- ===========================
+local function createMenuUI()
+	local existing = PlayerGui:FindFirstChild("AutoFishMenuGui")
+	if existing then
+		existing:Destroy()
+	end
+
+	local screenGui = Instance.new("ScreenGui")
+	screenGui.Name = "AutoFishMenuGui"
+	screenGui.ResetOnSpawn = false
+	screenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+	screenGui.Parent = PlayerGui
+
+	local expandedSize = UDim2.new(0, 236, 0, 184)
+	local minimizedSize = UDim2.new(0, 236, 0, 44)
+	local isMinimized = false
+
+	local panel = Instance.new("Frame")
+	panel.Name = "MainPanel"
+	panel.Size = expandedSize
+	panel.Position = UDim2.new(0, 20, 0.5, -92)
+	panel.BackgroundColor3 = Color3.fromRGB(20, 22, 28)
+	panel.BorderSizePixel = 0
+	panel.Active = true
+	panel.Draggable = true
+	panel.ClipsDescendants = true
+	panel.Parent = screenGui
+
+	local panelCorner = Instance.new("UICorner")
+	panelCorner.CornerRadius = UDim.new(0, 10)
+	panelCorner.Parent = panel
+
+	local stroke = Instance.new("UIStroke")
+	stroke.Color = Color3.fromRGB(58, 64, 80)
+	stroke.Thickness = 1
+	stroke.Parent = panel
+
+	-- Judul Besar
+	local bigTitle = Instance.new("TextLabel")
+	bigTitle.Name = "BigTitle"
+	bigTitle.Size = UDim2.new(1, -52, 0, 20)
+	bigTitle.Position = UDim2.new(0, 10, 0, 6)
+	bigTitle.BackgroundTransparency = 1
+	bigTitle.Font = Enum.Font.GothamBlack
+	bigTitle.TextSize = 15
+	bigTitle.TextColor3 = Color3.fromRGB(255, 255, 255)
+	bigTitle.TextXAlignment = Enum.TextXAlignment.Left
+	bigTitle.Text = "Auto Fish IDH"
+	bigTitle.Parent = panel
+
+	-- Judul Kecil
+	local subTitle = Instance.new("TextLabel")
+	subTitle.Name = "SubTitle"
+	subTitle.Size = UDim2.new(1, -52, 0, 14)
+	subTitle.Position = UDim2.new(0, 10, 0, 24)
+	subTitle.BackgroundTransparency = 1
+	subTitle.Font = Enum.Font.GothamMedium
+	subTitle.TextSize = 11
+	subTitle.TextColor3 = Color3.fromRGB(150, 175, 215)
+	subTitle.TextXAlignment = Enum.TextXAlignment.Left
+	subTitle.Text = "by: kins"
+	subTitle.Parent = panel
+
+	-- Tombol Minimize (tap/klik saja, tanpa keybind)
+	local minimizeBtn = Instance.new("TextButton")
+	minimizeBtn.Name = "MinimizeBtn"
+	minimizeBtn.Size = UDim2.new(0, 28, 0, 28)
+	minimizeBtn.Position = UDim2.new(1, -38, 0, 8)
+	minimizeBtn.BackgroundColor3 = Color3.fromRGB(38, 42, 54)
+	minimizeBtn.Font = Enum.Font.GothamBold
+	minimizeBtn.TextSize = 14
+	minimizeBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+	minimizeBtn.Text = "—"
+	minimizeBtn.BorderSizePixel = 0
+	minimizeBtn.Parent = panel
+
+	local minCorner = Instance.new("UICorner")
+	minCorner.CornerRadius = UDim.new(0, 6)
+	minCorner.Parent = minimizeBtn
+
+	local contentHolder = Instance.new("Frame")
+	contentHolder.Name = "ContentHolder"
+	contentHolder.Size = UDim2.new(1, 0, 1, -42)
+	contentHolder.Position = UDim2.new(0, 0, 0, 42)
+	contentHolder.BackgroundTransparency = 1
+	contentHolder.Parent = panel
+
+	local toggleFishBtn = Instance.new("TextButton")
+	toggleFishBtn.Name = "ToggleFishBtn"
+	toggleFishBtn.Size = UDim2.new(1, -20, 0, 34)
+	toggleFishBtn.Position = UDim2.new(0, 10, 0, 6)
+	toggleFishBtn.Font = Enum.Font.GothamBold
+	toggleFishBtn.TextSize = 13
+	toggleFishBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+	toggleFishBtn.BorderSizePixel = 0
+	toggleFishBtn.Parent = contentHolder
+
+	local fishBtnCorner = Instance.new("UICorner")
+	fishBtnCorner.CornerRadius = UDim.new(0, 7)
+	fishBtnCorner.Parent = toggleFishBtn
+
+	local autoSellBtn = Instance.new("TextButton")
+	autoSellBtn.Name = "AutoSellBtn"
+	autoSellBtn.Size = UDim2.new(0.52, -13, 0, 30)
+	autoSellBtn.Position = UDim2.new(0, 10, 0, 46)
+	autoSellBtn.Font = Enum.Font.GothamBold
+	autoSellBtn.TextSize = 11
+	autoSellBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+	autoSellBtn.BorderSizePixel = 0
+	autoSellBtn.Parent = contentHolder
+
+	local autoSellCorner = Instance.new("UICorner")
+	autoSellCorner.CornerRadius = UDim.new(0, 7)
+	autoSellCorner.Parent = autoSellBtn
+
+	local openSellPopupBtn = Instance.new("TextButton")
+	openSellPopupBtn.Name = "OpenSellPopupBtn"
+	openSellPopupBtn.Size = UDim2.new(0.48, -13, 0, 30)
+	openSellPopupBtn.Position = UDim2.new(0.52, 3, 0, 46)
+	openSellPopupBtn.BackgroundColor3 = Color3.fromRGB(45, 110, 195)
+	openSellPopupBtn.Font = Enum.Font.GothamBold
+	openSellPopupBtn.TextSize = 11
+	openSellPopupBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+	openSellPopupBtn.Text = "SELL FISH"
+	openSellPopupBtn.BorderSizePixel = 0
+	openSellPopupBtn.Parent = contentHolder
+
+	local sellPopupCorner = Instance.new("UICorner")
+	sellPopupCorner.CornerRadius = UDim.new(0, 7)
+	sellPopupCorner.Parent = openSellPopupBtn
+
+	local counterLabel = Instance.new("TextLabel")
+	counterLabel.Name = "CounterLabel"
+	counterLabel.Size = UDim2.new(1, -20, 0, 18)
+	counterLabel.Position = UDim2.new(0, 10, 0, 82)
+	counterLabel.BackgroundTransparency = 1
+	counterLabel.Font = Enum.Font.GothamSemibold
+	counterLabel.TextSize = 12
+	counterLabel.TextColor3 = Color3.fromRGB(235, 238, 246)
+	counterLabel.TextXAlignment = Enum.TextXAlignment.Left
+	counterLabel.Parent = contentHolder
+
+	local statusLabel = Instance.new("TextLabel")
+	statusLabel.Name = "StatusLabel"
+	statusLabel.Size = UDim2.new(1, -20, 0, 16)
+	statusLabel.Position = UDim2.new(0, 10, 0, 101)
+	statusLabel.BackgroundTransparency = 1
+	statusLabel.Font = Enum.Font.Gotham
+	statusLabel.TextSize = 11
+	statusLabel.TextColor3 = Color3.fromRGB(165, 205, 255)
+	statusLabel.TextXAlignment = Enum.TextXAlignment.Left
+	statusLabel.Text = "Status: OFF"
+	statusLabel.Parent = contentHolder
+
+	local hintLabel = Instance.new("TextLabel")
+	hintLabel.Name = "HintLabel"
+	hintLabel.Size = UDim2.new(1, -20, 0, 14)
+	hintLabel.Position = UDim2.new(0, 10, 0, 121)
+	hintLabel.BackgroundTransparency = 1
+	hintLabel.Font = Enum.Font.Gotham
+	hintLabel.TextSize = 10
+	hintLabel.TextColor3 = Color3.fromRGB(150, 156, 172)
+	hintLabel.TextXAlignment = Enum.TextXAlignment.Left
+	hintLabel.Text = "Tekan [M] untuk hide/show menu"
+	hintLabel.Parent = contentHolder
+
+	local function setMinimized(state: boolean)
+		isMinimized = state
+		contentHolder.Visible = not isMinimized
+		panel.Size = isMinimized and minimizedSize or expandedSize
+		minimizeBtn.Text = isMinimized and "+" or "—"
+	end
+
+	local function refresh()
+		local fishOn = _G.AutoFishEnabled == true
+		local sellOn = _G.AutoSellEnabled == true
+
+		toggleFishBtn.Text = fishOn and "AUTO FISH: ON" or "AUTO FISH: OFF"
+		toggleFishBtn.BackgroundColor3 = fishOn and Color3.fromRGB(35, 160, 75) or Color3.fromRGB(190, 48, 56)
+
+		autoSellBtn.Text = sellOn and ("AUTO SELL: ON (" .. tostring(SellThreshold) .. ")") or "AUTO SELL: OFF"
+		autoSellBtn.BackgroundColor3 = sellOn and Color3.fromRGB(35, 145, 85) or Color3.fromRGB(145, 52, 58)
+
+		counterLabel.Text = "Ikan Didapat: " .. tostring(fishCaughtCount)
+	end
+
+	updateUI = refresh
+	refresh()
+
+	minimizeBtn.MouseButton1Click:Connect(function()
+		setMinimized(not isMinimized)
+	end)
+
+	toggleFishBtn.MouseButton1Click:Connect(function()
+		_G.AutoFishEnabled = not (_G.AutoFishEnabled == true)
+		if not _G.AutoFishEnabled then
+			updateHold(false)
+			statusLabel.Text = "Status: OFF"
+		else
+			statusLabel.Text = "Status: Aktif"
+		end
+		refresh()
+	end)
+
+	autoSellBtn.MouseButton1Click:Connect(function()
+		_G.AutoSellEnabled = not (_G.AutoSellEnabled == true)
+		refresh()
+	end)
+
+	-- Klik SELL FISH untuk memunculkan popup bawaan FISH SELLER
+	openSellPopupBtn.MouseButton1Click:Connect(function()
+		local opened = openNativeSellPopup()
+		statusLabel.Text = opened and "Status: Popup FISH SELLER dibuka" or "Status: Popup FISH SELLER tidak ditemukan"
+	end)
+
+	-- Keybind [M] khusus untuk hide/show panel menu
+	UserInputService.InputBegan:Connect(function(input, gameProcessed)
+		if gameProcessed then
+			return
+		end
+		if input.KeyCode == Enum.KeyCode.M then
+			panel.Visible = not panel.Visible
+		end
+	end)
+
+	return statusLabel
+end
+
+local statusLabel = createMenuUI()
+
+-- ===========================
+-- Strike / Tracking Bar (WhiteBar vs RedBar)
+-- ===========================
+RunService.Heartbeat:Connect(function()
+	if not _G.AutoFishEnabled or not ReelingGui.Enabled then
+		if isHolding then
+			updateHold(false)
+		end
+		return
+	end
+
+	local whiteCenter = WhiteBar.Position.X.Scale
+	local redCenter = RedBar.Position.X.Scale
+	local diff = redCenter - whiteCenter
+
+	if diff > 0.015 then
+		updateHold(true)
+	elseif diff < -0.015 then
+		updateHold(false)
+	end
+end)
+
+-- ===========================
+-- Loop Utama: Lempar Kail -> Strike -> Lempar Kail Lagi + Auto Sell
+-- ===========================
+task.spawn(function()
+	while true do
+		if _G.AutoFishEnabled then
+			if _G.AutoSellEnabled and not isSelling then
+				local currentFish = getInventoryFishCount()
+				if currentFish >= SellThreshold then
+					isSelling = true
+					openNativeSellPopup()
+					statusLabel.Text = "Status: Auto sell (" .. tostring(currentFish) .. " ikan)..."
+					sellFishAction()
+					if updateUI then
+						updateUI()
+					end
+					isSelling = false
+					task.wait(0.8)
+				end
+			end
+
+			local rod = equipRod()
+			if rod and _G.AutoFishEnabled then
+				if ReelingGui.Enabled then
+					statusLabel.Text = "Status: Strike / Reeling..."
+					while _G.AutoFishEnabled and ReelingGui.Enabled do
+						task.wait(0.05)
+					end
+					updateHold(false)
+					fishCaughtCount += 1
+					if updateUI then
+						updateUI()
+					end
+					statusLabel.Text = "Status: Ikan didapat!"
+					task.wait(1.2)
+				else
+					if isHolding then
+						updateHold(false)
+					end
+
+					statusLabel.Text = "Status: Melempar kail..."
+					pcall(function()
+						RodRemote:FireServer("Throw")
+					end)
+
+					local elapsed = 0
+					while _G.AutoFishEnabled and not ReelingGui.Enabled and elapsed < 25 do
+						task.wait(0.25)
+						elapsed += 0.25
+					end
+				end
+			else
+				statusLabel.Text = "Status: Equip rod..."
+				task.wait(1.2)
+			end
+		else
+			if isHolding then
+				updateHold(false)
+			end
+			statusLabel.Text = "Status: OFF"
+			task.wait(0.3)
+		end
+	end
+end)
