@@ -14140,17 +14140,14 @@ end)
 
 task.defer(function()
 	pcall(function()
-		-- Tunggu sebentar agar semua UI dan command selesai dimuat
 		task.wait(0.5)
 
-		-- Jalankan command hideiy jika fungsi tersedia
 		if typeof(execCmd) == "function" then
 			execCmd("hideiy")
 		end
 
 		local coreGui = game:GetService("CoreGui")
 
-		-- Sembunyikan semua ScreenGui / frame terkait menu & notifikasi
 		for _, obj in ipairs(coreGui:GetDescendants()) do
 			if obj:IsA("ScreenGui") then
 				local nameLower = string.lower(obj.Name)
