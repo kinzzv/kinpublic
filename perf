@@ -1,1 +1,872 @@
+-- AUTO MINING IDH - PERFECTION EDITION
+-- Optimized for Long-Running Sessions
+-- SILENT CLICK EDITION v4 (no stray click / no self-swing after minigame ends)
 
+-- =====================================================================
+-- KONFIGURASI KEYBIND (BISA DI-CUSTOM SENDIRI)
+-- Ubah bagian Enum.KeyCode.C di bawah ini dengan tombol yang kamu mau.
+-- =====================================================================
+_G.ToggleKey = Enum.KeyCode.C 
+-- =====================================================================
+
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local VirtualInputManager = game:GetService("VirtualInputManager")
+
+local LocalPlayer = Players.LocalPlayer
+local PlayerGui = LocalPlayer:WaitForChild("PlayerGui")
+
+_G.AutoMineEnabled = false
+_G.AutoTriggerPrompt = true
+_G.AutoPerfectEnabled = false -- Fokus ke zona kuning
+_G.SilentClick = true         -- true = klik virtual tanpa gerak kursor
+
+local crystalMinedCount = 0
+local lastClickTime = 0
+local lastHitCycleClock = 0
+local prevNeedleAngle = nil
+local prevStepTime = nil
+local angularVelocityDegPerSec = 0
+local debugInfoText = ""
+local lastMethodsUsed = ""
+local updateUI = nil
+
+-- ===================== PERFORMANCE CACHES =====================
+local miningState = { hintText = nil, layer = nil, wheel = nil, lastScan = 0 }
+local MINING_SCAN_INTERVAL = 0.5
+
+local promptCache = { list = {}, lastRefresh = 0, ttl = 1.0 }
+
+local lastUIUpdate = 0
+local UI_UPDATE_INTERVAL = 0.1
+
+local CoreGui = nil
+pcall(function() CoreGui = game:GetService("CoreGui") end)
+local SEARCH_ROOTS = { PlayerGui, workspace }
+if CoreGui then table.insert(SEARCH_ROOTS, CoreGui) end
+-- ===============================================================
+
+local function getProtectedGuiParent()
+	if typeof(gethui) == "function" then
+		local ok, res = pcall(gethui)
+		if ok and res then return res end
+	end
+	local okCg, cg = pcall(function() return game:GetService("CoreGui") end)
+	if okCg and cg then return cg end
+	return PlayerGui
+end
+
+local function getPickaxeTool()
+	local char = LocalPlayer.Character
+	if char then
+		local t = char:FindFirstChildOfClass("Tool")
+		if t and (string.find(string.lower(t.Name), "pickaxe") or string.find(string.lower(t.Name), "axe")) then
+			return t
+		end
+	end
+	local bp = LocalPlayer:FindFirstChild("Backpack")
+	if bp then
+		for _, item in ipairs(bp:GetChildren()) do
+			if item:IsA("Tool") and (string.find(string.lower(item.Name), "pickaxe") or string.find(string.lower(item.Name), "axe")) then
+				return item
+			end
+		end
+	end
+	return nil
+end
+
+local function equipPickaxe()
+	local char = LocalPlayer.Character
+	local humanoid = char and char:FindFirstChildOfClass("Humanoid")
+	local currentTool = char and char:FindFirstChildOfClass("Tool")
+	if currentTool and (string.find(string.lower(currentTool.Name), "pickaxe") or string.find(string.lower(currentTool.Name), "axe")) then
+		return currentTool
+	end
+	local pickaxe = getPickaxeTool()
+	if pickaxe and humanoid then
+		humanoid:EquipTool(pickaxe)
+		task.wait(0.3)
+		return pickaxe
+	end
+	return nil
+end
+
+local function refreshPromptCache()
+	local now = os.clock()
+	if (now - promptCache.lastRefresh) < promptCache.ttl and #promptCache.list > 0 then
+		return promptCache.list
+	end
+	promptCache.lastRefresh = now
+
+	local newList = {}
+	for _, desc in ipairs(workspace:GetDescendants()) do
+		if desc:IsA("ProximityPrompt") and desc.Enabled then
+			local action = string.lower(desc.ActionText or "")
+			local objText = string.lower(desc.ObjectText or "")
+			if string.find(action, "mine") or string.find(objText, "crystal") or string.find(objText, "stone") or string.find(objText, "ore") then
+				table.insert(newList, desc)
+			end
+		end
+	end
+	promptCache.list = newList
+	return newList
+end
+
+local function findNearestCrystalPrompt()
+	local char = LocalPlayer.Character
+	local hrp = char and char:FindFirstChild("HumanoidRootPart")
+	if not hrp then return nil end
+
+	local closestPrompt = nil
+	local closestDist = 18
+	local prompts = refreshPromptCache()
+
+	for _, desc in ipairs(prompts) do
+		if desc.Parent ~= nil and desc.Enabled then
+			local parentPart = desc.Parent
+			local pos = nil
+			if parentPart and parentPart:IsA("BasePart") then
+				pos = parentPart.Position
+			elseif parentPart and parentPart:IsA("Model") and parentPart.PrimaryPart then
+				pos = parentPart.PrimaryPart.Position
+			elseif parentPart and parentPart:IsA("Attachment") then
+				pos = parentPart.WorldPosition
+			end
+			if pos then
+				local dist = (hrp.Position - pos).Magnitude
+				if dist <= math.max(desc.MaxActivationDistance + 3, closestDist) and dist < closestDist then
+					closestDist = dist
+					closestPrompt = desc
+				end
+			end
+		end
+	end
+	return closestPrompt
+end
+
+local function triggerMinePrompt(prompt)
+	if not prompt or not prompt.Enabled then return end
+	if typeof(fireproximityprompt) == "function" then
+		pcall(function() fireproximityprompt(prompt) end)
+	else
+		VirtualInputManager:SendKeyEvent(true, prompt.KeyboardKeyCode, false, game)
+		task.wait(math.max(prompt.HoldDuration + 0.05, 0.12))
+		VirtualInputManager:SendKeyEvent(false, prompt.KeyboardKeyCode, false, game)
+	end
+end
+
+local function isLayerCollectorVisible(target)
+	local current = target
+	while current do
+		if current:IsA("LayerCollector") then
+			return current.Enabled
+		elseif current:IsA("GuiObject") then
+			if not current.Visible then return false end
+		end
+		current = current.Parent
+	end
+	return true
+end
+
+local function normalizeAngle(deg)
+	deg = deg % 360
+	if deg < 0 then deg += 360 end
+	return deg
+end
+
+local function signedAngleDelta(fromDeg, toDeg)
+	local delta = (normalizeAngle(toDeg) - normalizeAngle(fromDeg)) % 360
+	if delta > 180 then delta -= 360 end
+	return delta
+end
+
+local function getAngleDifference(a, b)
+	return math.abs(signedAngleDelta(a, b))
+end
+
+local function isMiningStateValid()
+	local h, l, w = miningState.hintText, miningState.layer, miningState.wheel
+	if not (h and l and w) then return false end
+	if not h.Parent or not l.Parent or not w.Parent then return false end
+	if not h.Visible or not w.Visible or not l.Enabled then return false end
+	if not isLayerCollectorVisible(h) then return false end
+	local txt = string.lower(h.Text)
+	if not (string.find(txt, "white zone") or string.find(txt, "runs out") or txt == "mining") then
+		return false
+	end
+	return true
+end
+
+local function getMiningMinigameState()
+	if isMiningStateValid() then
+		return true, miningState.wheel, miningState.layer
+	end
+	miningState.hintText = nil
+	miningState.layer = nil
+	miningState.wheel = nil
+
+	local now = os.clock()
+	if (now - miningState.lastScan) < MINING_SCAN_INTERVAL then
+		return false, nil, nil
+	end
+	miningState.lastScan = now
+
+	local hintText = nil
+	local miningLayer = nil
+	for _, root in ipairs(SEARCH_ROOTS) do
+		for _, desc in ipairs(root:GetDescendants()) do
+			if desc:IsA("TextLabel") and desc.Visible then
+				local layer = desc:FindFirstAncestorWhichIsA("LayerCollector")
+				if layer and layer.Enabled and layer.Name ~= "AutoMineMenuGui" and layer.Name ~= "AutoFishMenuGui" then
+					local txt = string.lower(desc.Text)
+					if string.find(txt, "white zone") or string.find(txt, "runs out") or txt == "mining" then
+						hintText = desc
+						miningLayer = layer
+						break
+					end
+				end
+			end
+		end
+		if miningLayer then break end
+	end
+
+	if not miningLayer or not hintText or not isLayerCollectorVisible(hintText) then
+		return false, nil, nil
+	end
+
+	local wheelContainer = hintText.Parent
+	while wheelContainer and wheelContainer.Parent ~= miningLayer do
+		if wheelContainer:IsA("Frame") and wheelContainer.AbsoluteSize.X >= 100 and wheelContainer.AbsoluteSize.Y >= 100 then
+			break
+		end
+		wheelContainer = wheelContainer.Parent
+	end
+
+	if not wheelContainer or not wheelContainer:IsA("GuiObject") or not isLayerCollectorVisible(wheelContainer) then
+		return false, nil, nil
+	end
+
+	miningState.hintText = hintText
+	miningState.layer = miningLayer
+	miningState.wheel = wheelContainer
+	return true, wheelContainer, miningLayer
+end
+
+local function getAngleFromCenter(obj, centerPos)
+	local objCenter = obj.AbsolutePosition + (obj.AbsoluteSize * 0.5)
+	local offset = objCenter - centerPos
+	if offset.Magnitude < 1 then return 0 end
+	return normalizeAngle(math.deg(math.atan2(offset.Y, offset.X)) + 90)
+end
+
+local function getTransparencyAtTime(tKeys, t)
+	if #tKeys == 0 then return 0 end
+	if t <= tKeys[1].Time then return tKeys[1].Value end
+	if t >= tKeys[#tKeys].Time then return tKeys[#tKeys].Value end
+	for i = 1, #tKeys - 1 do
+		local a, b = tKeys[i], tKeys[i + 1]
+		if t >= a.Time and t <= b.Time then
+			local span = b.Time - a.Time
+			if span <= 0 then return a.Value end
+			local alpha = (t - a.Time) / span
+			return a.Value + (b.Value - a.Value) * alpha
+		end
+	end
+	return 0
+end
+
+-- Logika Deteksi Zona Kuning (Perfect)
+local function checkNeedleShouldClick(container)
+	local descendants = container:GetDescendants()
+
+	local mainCircle = nil
+	for _, desc in ipairs(descendants) do
+		if desc:IsA("GuiObject") and desc.Visible then
+			local w, h = desc.AbsoluteSize.X, desc.AbsoluteSize.Y
+			if math.abs(w - h) <= 10 and w >= 100 and w <= 500 then
+				if not mainCircle or w > mainCircle.AbsoluteSize.X then
+					mainCircle = desc
+				end
+			end
+		end
+	end
+
+	local centerPos = mainCircle and (mainCircle.AbsolutePosition + (mainCircle.AbsoluteSize * 0.5)) or (container.AbsolutePosition + (container.AbsoluteSize * 0.5))
+	local maxRadius = mainCircle and (mainCircle.AbsoluteSize.X * 0.65) or 220
+
+	local needleObj = nil
+	local whiteAngles = {}
+	local yellowAngles = {}
+
+	for _, desc in ipairs(descendants) do
+		if desc:IsA("GuiObject") and desc.Visible and desc.AbsoluteSize.X > 0 and desc.AbsoluteSize.Y > 0 and not desc:IsA("TextLabel") then
+			local dCenter = desc.AbsolutePosition + (desc.AbsoluteSize * 0.5)
+			local distFromCenter = (dCenter - centerPos).Magnitude
+
+			if distFromCenter <= maxRadius then
+				local n = string.lower(desc.Name)
+				local col = desc:IsA("ImageLabel") and desc.ImageColor3 or desc.BackgroundColor3
+				local transparency = desc:IsA("ImageLabel") and desc.ImageTransparency or desc.BackgroundTransparency
+				local isCircleRing = (math.abs(desc.AbsoluteSize.X - desc.AbsoluteSize.Y) <= 10 and desc.AbsoluteSize.X >= 100)
+
+				local isRedColor = (col.R > 0.60 and col.G < 0.45 and col.B < 0.45)
+				local isNeedleName = string.find(n, "needle") or string.find(n, "pointer") or string.find(n, "cursor") or string.find(n, "hand") or string.find(n, "arrow") or string.find(n, "line") or string.find(n, "indicator")
+				if transparency < 0.95 and (isRedColor or isNeedleName) then
+					needleObj = desc
+				end
+
+				local isCenterIcon = (distFromCenter < 10 and desc.AbsoluteSize.X < 90 and desc.Rotation == 0)
+				if not isCenterIcon then
+					local isWhiteColor = (col.R > 0.80 and col.G > 0.80 and col.B > 0.80)
+					local isNamedWhite = string.find(n, "white") or string.find(n, "zone") or string.find(n, "target") or string.find(n, "hit") or string.find(n, "safe")
+
+					local isYellowColor = (col.R > 0.80 and col.G > 0.70 and col.B < 0.45)
+					local isNamedYellow = string.find(n, "yellow") or string.find(n, "perfect") or string.find(n, "bonus")
+
+					if isWhiteColor or isNamedWhite or isYellowColor or isNamedYellow then
+						if isCircleRing then
+							local grad = desc:FindFirstChildOfClass("UIGradient")
+							if grad then
+								local gRot = desc.Rotation + grad.Rotation
+								local tKeys = grad.Transparency.Keypoints
+								local cKeys = grad.Color.Keypoints
+								for _, kp in ipairs(cKeys) do
+									if getTransparencyAtTime(tKeys, kp.Time) < 0.35 then
+										local c = kp.Value
+										if c.R > 0.80 and c.G > 0.80 and c.B > 0.80 then
+											table.insert(whiteAngles, normalizeAngle(gRot + (kp.Time * 360)))
+										elseif c.R > 0.80 and c.G > 0.70 and c.B < 0.45 then
+											table.insert(yellowAngles, normalizeAngle(gRot + (kp.Time * 360)))
+										end
+									end
+								end
+							end
+						else
+							if isYellowColor or isNamedYellow then
+								table.insert(yellowAngles, getAngleFromCenter(desc, centerPos))
+							elseif isWhiteColor or isNamedWhite then
+								table.insert(whiteAngles, getAngleFromCenter(desc, centerPos))
+							end
+						end
+					end
+				end
+			end
+		end
+	end
+
+	if not needleObj then
+		debugInfoText = "J:? W:?"
+		return false, centerPos
+	end
+
+	local targetAngles = whiteAngles
+	if _G.AutoPerfectEnabled and #yellowAngles > 0 then
+		targetAngles = yellowAngles
+	end
+
+	if #targetAngles == 0 then
+		debugInfoText = "J:OK W:0"
+		return false, centerPos
+	end
+
+	local now = os.clock()
+	local currentNeedleAngle = getAngleFromCenter(needleObj, centerPos)
+
+	local isFirstTick = (prevNeedleAngle == nil)
+
+	if prevNeedleAngle and prevStepTime then
+		local dt = now - prevStepTime
+		if dt > 0.01 and dt < 0.5 then
+			local delta = signedAngleDelta(prevNeedleAngle, currentNeedleAngle)
+			if math.abs(delta) > 90 then
+				angularVelocityDegPerSec = 0
+			else
+				angularVelocityDegPerSec = delta / dt
+			end
+		end
+	end
+
+	local testAngle = currentNeedleAngle
+	local baseThreshold = _G.AutoPerfectEnabled and 10.0 or 15.0
+	local threshold = baseThreshold
+
+	if isFirstTick then
+		threshold = _G.AutoPerfectEnabled and 5.0 or 8.0
+	else
+		local pingCompensation = 0.05
+		testAngle = currentNeedleAngle + (angularVelocityDegPerSec * pingCompensation)
+
+		local dynamicBonus = math.min(8.0, math.abs(angularVelocityDegPerSec) * 0.02)
+		threshold = baseThreshold + dynamicBonus
+	end
+
+	prevNeedleAngle = currentNeedleAngle
+	prevStepTime = now
+
+	local nearestTarget = targetAngles[1]
+	local minDiff = getAngleDifference(testAngle, nearestTarget)
+	for i = 2, #targetAngles do
+		local d = getAngleDifference(testAngle, targetAngles[i])
+		if d < minDiff then
+			minDiff = d
+			nearestTarget = targetAngles[i]
+		end
+	end
+
+	debugInfoText = string.format("J:%d T:%d D:%d", math.floor(currentNeedleAngle), math.floor(nearestTarget), math.floor(minDiff))
+
+	if minDiff <= threshold then
+		if (now - lastHitCycleClock) > 0.08 then
+			lastHitCycleClock = now
+			return true, centerPos
+		end
+	end
+
+	return false, centerPos
+end
+
+-- =====================================================================
+-- [FIXED v4] SILENT CLICK - klik dilakukan async + guard real-time
+-- agar TIDAK ada klik nyasar / pickaxe mukul sendiri setelah minigame
+-- =====================================================================
+local function performMineClick(container, centerPos, miningLayer)
+	-- Helper: validasi real-time sebelum SETIAP klik dikirim
+	local function canClick()
+		if not _G.AutoMineEnabled then return false end
+		if not isMiningStateValid() then return false end
+		if miningLayer and not miningLayer.Parent then return false end
+		if container and not container.Parent then return false end
+		return true
+	end
+
+	local now = os.clock()
+	if now - lastClickTime < 0.08 then return end
+	if not canClick() then return end
+
+	lastClickTime = now
+
+	local methods = {}
+	local cam = workspace.CurrentCamera
+	local clickX = centerPos and centerPos.X or (cam.ViewportSize.X * 0.5)
+	local clickY = centerPos and centerPos.Y or (cam.ViewportSize.Y * 0.5)
+
+	-- 1) firesignal (sinkron, aman - tidak memicu animasi world)
+	if typeof(firesignal) == "function" and miningLayer and canClick() then
+		local bestBtn, bestScore = nil, -math.huge
+		for _, desc in ipairs(miningLayer:GetDescendants()) do
+			if desc:IsA("GuiButton") and desc.Visible and desc.Active then
+				local area = desc.AbsoluteSize.X * desc.AbsoluteSize.Y
+				local score = area
+				if centerPos then
+					local bc = desc.AbsolutePosition + desc.AbsoluteSize * 0.5
+					local dist = (bc - centerPos).Magnitude
+					score = area / math.max(dist, 1)
+				end
+				if score > bestScore then bestScore, bestBtn = score, desc end
+			end
+		end
+		if bestBtn and canClick() then
+			pcall(function()
+				firesignal(bestBtn.MouseButton1Down)
+				firesignal(bestBtn.MouseButton1Up)
+				firesignal(bestBtn.MouseButton1Click)
+			end)
+			table.insert(methods, "FS")
+		end
+	end
+
+	-- 2) VIM utama (klik tengah) - dibungkus task.spawn + delay + guard
+	-- Ini yang mencegah pickaxe swing kalau minigame tutup di antara frame
+	task.spawn(function()
+		task.wait(0.01) -- beri 1 frame untuk state game ter-update
+		if not canClick() then return end
+		pcall(function()
+			VirtualInputManager:SendMouseButtonEvent(clickX, clickY, 0, true, game, 1)
+		end)
+		task.wait(0.005)
+		if not canClick() then
+			-- batalkan up jika minigame sudah tutup -> pickaxe tidak swing
+			return
+		end
+		pcall(function()
+			VirtualInputManager:SendMouseButtonEvent(clickX, clickY, 0, false, game, 1)
+		end)
+	end)
+	table.insert(methods, "VI")
+
+	-- 3) Extra burst 4-titik: async + delay + guard per klik
+	if centerPos then
+		task.spawn(function()
+			task.wait(0.02)
+			local offsets = { {6,0}, {-6,0}, {0,6}, {0,-6} }
+			for _, off in ipairs(offsets) do
+				if not canClick() then break end
+				pcall(function()
+					VirtualInputManager:SendMouseButtonEvent(clickX+off[1], clickY+off[2], 0, true,  game, 1)
+				end)
+				task.wait(0.005)
+				if not canClick() then break end
+				pcall(function()
+					VirtualInputManager:SendMouseButtonEvent(clickX+off[1], clickY+off[2], 0, false, game, 1)
+				end)
+			end
+		end)
+	end
+
+	-- 4) non-silent (hanya jika Silent OFF)
+	if _G.SilentClick == false then
+		task.spawn(function()
+			task.wait(0.03)
+			if canClick() and typeof(mouse1click) == "function" then
+				pcall(mouse1click)
+			end
+		end)
+		table.insert(methods, "MC")
+	end
+
+	lastMethodsUsed = #methods > 0 and table.concat(methods, "+") or "-"
+end
+
+local function createMenuUI()
+	local guiParent = getProtectedGuiParent()
+	for _, root in ipairs({ guiParent, PlayerGui }) do
+		local existing = root:FindFirstChild("AutoMineMenuGui")
+		if existing then existing:Destroy() end
+	end
+
+	local screenGui = Instance.new("ScreenGui")
+	screenGui.Name = "AutoMineMenuGui"
+	screenGui.ResetOnSpawn = false
+	screenGui.DisplayOrder = 9999
+	screenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+	screenGui.Parent = guiParent
+
+	local expandedSize = UDim2.new(0, 236, 0, 263)
+	local minimizedSize = UDim2.new(0, 236, 0, 44)
+	local isMinimized = false
+
+	local panel = Instance.new("Frame")
+	panel.Name = "MainPanel"
+	panel.Size = expandedSize
+	panel.Position = UDim2.new(0, 20, 0.5, -100)
+	panel.BackgroundColor3 = Color3.fromRGB(20, 22, 28)
+	panel.BorderSizePixel = 0
+	panel.Active = true
+	panel.Draggable = true
+	panel.ClipsDescendants = true
+	panel.Parent = screenGui
+
+	local panelCorner = Instance.new("UICorner")
+	panelCorner.CornerRadius = UDim.new(0, 10)
+	panelCorner.Parent = panel
+
+	local stroke = Instance.new("UIStroke")
+	stroke.Color = Color3.fromRGB(58, 64, 80)
+	stroke.Thickness = 1
+	stroke.Parent = panel
+
+	local bigTitle = Instance.new("TextLabel")
+	bigTitle.Name = "BigTitle"
+	bigTitle.Size = UDim2.new(1, -52, 0, 20)
+	bigTitle.Position = UDim2.new(0, 10, 0, 6)
+	bigTitle.BackgroundTransparency = 1
+	bigTitle.Font = Enum.Font.GothamBlack
+	bigTitle.TextSize = 15
+	bigTitle.TextColor3 = Color3.fromRGB(255, 255, 255)
+	bigTitle.TextXAlignment = Enum.TextXAlignment.Left
+	bigTitle.Text = "Auto Mining IDH"
+	bigTitle.Parent = panel
+
+	local subTitle = Instance.new("TextLabel")
+	subTitle.Name = "SubTitle"
+	subTitle.Size = UDim2.new(1, -52, 0, 14)
+	subTitle.Position = UDim2.new(0, 10, 0, 24)
+	subTitle.BackgroundTransparency = 1
+	subTitle.Font = Enum.Font.GothamMedium
+	subTitle.TextSize = 11
+	subTitle.TextColor3 = Color3.fromRGB(150, 175, 215)
+	subTitle.TextXAlignment = Enum.TextXAlignment.Left
+	subTitle.Text = "by: kins (Silent v4)"
+	subTitle.Parent = panel
+
+	local minimizeBtn = Instance.new("TextButton")
+	minimizeBtn.Name = "MinimizeBtn"
+	minimizeBtn.Size = UDim2.new(0, 28, 0, 28)
+	minimizeBtn.Position = UDim2.new(1, -38, 0, 8)
+	minimizeBtn.BackgroundColor3 = Color3.fromRGB(38, 42, 54)
+	minimizeBtn.Font = Enum.Font.GothamBold
+	minimizeBtn.TextSize = 14
+	minimizeBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+	minimizeBtn.Text = "—"
+	minimizeBtn.BorderSizePixel = 0
+	minimizeBtn.Parent = panel
+
+	local minCorner = Instance.new("UICorner")
+	minCorner.CornerRadius = UDim.new(0, 6)
+	minCorner.Parent = minimizeBtn
+
+	local contentHolder = Instance.new("Frame")
+	contentHolder.Name = "ContentHolder"
+	contentHolder.Size = UDim2.new(1, 0, 1, -42)
+	contentHolder.Position = UDim2.new(0, 0, 0, 42)
+	contentHolder.BackgroundTransparency = 1
+	contentHolder.Parent = panel
+
+	local toggleMineBtn = Instance.new("TextButton")
+	toggleMineBtn.Name = "ToggleMineBtn"
+	toggleMineBtn.Size = UDim2.new(1, -20, 0, 34)
+	toggleMineBtn.Position = UDim2.new(0, 10, 0, 6)
+	toggleMineBtn.Font = Enum.Font.GothamBold
+	toggleMineBtn.TextSize = 13
+	toggleMineBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+	toggleMineBtn.BorderSizePixel = 0
+	toggleMineBtn.Parent = contentHolder
+
+	local mineBtnCorner = Instance.new("UICorner")
+	mineBtnCorner.CornerRadius = UDim.new(0, 7)
+	mineBtnCorner.Parent = toggleMineBtn
+
+	local autoPromptBtn = Instance.new("TextButton")
+	autoPromptBtn.Name = "AutoPromptBtn"
+	autoPromptBtn.Size = UDim2.new(1, -20, 0, 28)
+	autoPromptBtn.Position = UDim2.new(0, 10, 0, 46)
+	autoPromptBtn.Font = Enum.Font.GothamBold
+	autoPromptBtn.TextSize = 11
+	autoPromptBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+	autoPromptBtn.BorderSizePixel = 0
+	autoPromptBtn.Parent = contentHolder
+
+	local promptBtnCorner = Instance.new("UICorner")
+	promptBtnCorner.CornerRadius = UDim.new(0, 7)
+	promptBtnCorner.Parent = autoPromptBtn
+
+	local perfectionBtn = Instance.new("TextButton")
+	perfectionBtn.Name = "PerfectionBtn"
+	perfectionBtn.Size = UDim2.new(1, -20, 0, 28)
+	perfectionBtn.Position = UDim2.new(0, 10, 0, 80)
+	perfectionBtn.Font = Enum.Font.GothamBold
+	perfectionBtn.TextSize = 11
+	perfectionBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+	perfectionBtn.BorderSizePixel = 0
+	perfectionBtn.Parent = contentHolder
+
+	local perfectBtnCorner = Instance.new("UICorner")
+	perfectBtnCorner.CornerRadius = UDim.new(0, 7)
+	perfectBtnCorner.Parent = perfectionBtn
+
+	local silentBtn = Instance.new("TextButton")
+	silentBtn.Name = "SilentBtn"
+	silentBtn.Size = UDim2.new(1, -20, 0, 28)
+	silentBtn.Position = UDim2.new(0, 10, 0, 114)
+	silentBtn.Font = Enum.Font.GothamBold
+	silentBtn.TextSize = 11
+	silentBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+	silentBtn.BorderSizePixel = 0
+	silentBtn.Parent = contentHolder
+
+	local silentBtnCorner = Instance.new("UICorner")
+	silentBtnCorner.CornerRadius = UDim.new(0, 7)
+	silentBtnCorner.Parent = silentBtn
+
+	local counterLabel = Instance.new("TextLabel")
+	counterLabel.Name = "CounterLabel"
+	counterLabel.Size = UDim2.new(1, -20, 0, 18)
+	counterLabel.Position = UDim2.new(0, 10, 0, 150)
+	counterLabel.BackgroundTransparency = 1
+	counterLabel.Font = Enum.Font.GothamSemibold
+	counterLabel.TextSize = 12
+	counterLabel.TextColor3 = Color3.fromRGB(235, 238, 246)
+	counterLabel.TextXAlignment = Enum.TextXAlignment.Left
+	counterLabel.Parent = contentHolder
+
+	local statusLabel = Instance.new("TextLabel")
+	statusLabel.Name = "StatusLabel"
+	statusLabel.Size = UDim2.new(1, -20, 0, 14)
+	statusLabel.Position = UDim2.new(0, 10, 0, 172)
+	statusLabel.BackgroundTransparency = 1
+	statusLabel.Font = Enum.Font.Gotham
+	statusLabel.TextSize = 10
+	statusLabel.TextColor3 = Color3.fromRGB(165, 205, 255)
+	statusLabel.TextXAlignment = Enum.TextXAlignment.Left
+	statusLabel.Text = "Status: OFF"
+	statusLabel.Parent = contentHolder
+
+	local methodsLabel = Instance.new("TextLabel")
+	methodsLabel.Name = "MethodsLabel"
+	methodsLabel.Size = UDim2.new(1, -20, 0, 14)
+	methodsLabel.Position = UDim2.new(0, 10, 0, 188)
+	methodsLabel.BackgroundTransparency = 1
+	methodsLabel.Font = Enum.Font.Gotham
+	methodsLabel.TextSize = 9
+	methodsLabel.TextColor3 = Color3.fromRGB(255, 200, 100)
+	methodsLabel.TextXAlignment = Enum.TextXAlignment.Left
+	methodsLabel.Text = "Methods: -"
+	methodsLabel.Parent = contentHolder
+
+	local hintLabel = Instance.new("TextLabel")
+	hintLabel.Name = "HintLabel"
+	hintLabel.Size = UDim2.new(1, -20, 0, 14)
+	hintLabel.Position = UDim2.new(0, 10, 0, 208)
+	hintLabel.BackgroundTransparency = 1
+	hintLabel.Font = Enum.Font.Gotham
+	hintLabel.TextSize = 10
+	hintLabel.TextColor3 = Color3.fromRGB(150, 156, 172)
+	hintLabel.TextXAlignment = Enum.TextXAlignment.Left
+	hintLabel.Text = "[".. _G.ToggleKey.Name .."] Auto Mine | [N] Hide UI"
+	hintLabel.Parent = contentHolder
+
+	local function setMinimized(state)
+		isMinimized = state
+		contentHolder.Visible = not isMinimized
+		panel.Size = isMinimized and minimizedSize or expandedSize
+		minimizeBtn.Text = isMinimized and "+" or "—"
+	end
+
+	local function refresh()
+		local mineOn = _G.AutoMineEnabled == true
+		local promptOn = _G.AutoTriggerPrompt == true
+		local perfectOn = _G.AutoPerfectEnabled == true
+		local silentOn = _G.SilentClick == true
+
+		toggleMineBtn.Text = mineOn and "AUTO MINE: ON" or "AUTO MINE: OFF"
+		toggleMineBtn.BackgroundColor3 = mineOn and Color3.fromRGB(35, 160, 75) or Color3.fromRGB(190, 48, 56)
+
+		autoPromptBtn.Text = promptOn and "AUTO INTERACT [E]: ON" or "AUTO INTERACT [E]: OFF"
+		autoPromptBtn.BackgroundColor3 = promptOn and Color3.fromRGB(45, 110, 195) or Color3.fromRGB(95, 100, 115)
+
+		perfectionBtn.Text = perfectOn and "PERFECTION ZONE: ON" or "PERFECTION ZONE: OFF"
+		perfectionBtn.BackgroundColor3 = perfectOn and Color3.fromRGB(218, 165, 32) or Color3.fromRGB(95, 100, 115)
+
+		silentBtn.Text = silentOn and "SILENT CLICK: ON" or "SILENT CLICK: OFF"
+		silentBtn.BackgroundColor3 = silentOn and Color3.fromRGB(85, 60, 160) or Color3.fromRGB(95, 100, 115)
+
+		counterLabel.Text = "Kristal: " .. tostring(crystalMinedCount)
+	end
+
+	updateUI = refresh
+	refresh()
+
+	minimizeBtn.MouseButton1Click:Connect(function()
+		setMinimized(not isMinimized)
+	end)
+
+	local function toggleAutoMine()
+		_G.AutoMineEnabled = not (_G.AutoMineEnabled == true)
+		prevNeedleAngle = nil
+		prevStepTime = nil
+		angularVelocityDegPerSec = 0
+		lastHitCycleClock = 0
+		lastClickTime = 0
+		debugInfoText = ""
+		lastMethodsUsed = ""
+		miningState.hintText = nil
+		miningState.layer = nil
+		miningState.wheel = nil
+		miningState.lastScan = 0
+		statusLabel.Text = _G.AutoMineEnabled and "Status: Aktif" or "Status: OFF"
+		refresh()
+	end
+
+	toggleMineBtn.MouseButton1Click:Connect(toggleAutoMine)
+
+	autoPromptBtn.MouseButton1Click:Connect(function()
+		_G.AutoTriggerPrompt = not (_G.AutoTriggerPrompt == true)
+		refresh()
+	end)
+
+	perfectionBtn.MouseButton1Click:Connect(function()
+		_G.AutoPerfectEnabled = not (_G.AutoPerfectEnabled == true)
+		refresh()
+	end)
+
+	silentBtn.MouseButton1Click:Connect(function()
+		_G.SilentClick = not (_G.SilentClick == true)
+		refresh()
+	end)
+
+	UserInputService.InputBegan:Connect(function(input, gameProcessed)
+		if gameProcessed then return end
+
+		if input.KeyCode == _G.ToggleKey then
+			toggleAutoMine()
+		elseif input.KeyCode == Enum.KeyCode.N then
+			panel.Visible = not panel.Visible
+		end
+	end)
+
+	return statusLabel, methodsLabel
+end
+
+local statusLabel, methodsLabel = createMenuUI()
+
+RunService.RenderStepped:Connect(function()
+	if not _G.AutoMineEnabled then return end
+
+	local isMining, wheelContainer, miningLayer = getMiningMinigameState()
+	if isMining and wheelContainer then
+		local now = os.clock()
+		if now - lastUIUpdate >= UI_UPDATE_INTERVAL then
+			lastUIUpdate = now
+			if debugInfoText ~= "" then
+				statusLabel.Text = "Mining (" .. debugInfoText .. ")"
+			end
+			if lastMethodsUsed ~= "" then
+				methodsLabel.Text = "Methods: " .. lastMethodsUsed
+			end
+		end
+
+		local shouldClick, centerPos = checkNeedleShouldClick(wheelContainer)
+		if shouldClick then
+			performMineClick(wheelContainer, centerPos, miningLayer)
+		end
+	else
+		prevNeedleAngle = nil
+		prevStepTime = nil
+		angularVelocityDegPerSec = 0
+		lastHitCycleClock = 0
+		debugInfoText = ""
+	end
+end)
+
+task.spawn(function()
+	while true do
+		if _G.AutoMineEnabled then
+			local isMining = getMiningMinigameState()
+			if not isMining then
+				local pickaxe = equipPickaxe()
+				if pickaxe then
+					if _G.AutoTriggerPrompt then
+						local prompt = findNearestCrystalPrompt()
+						if prompt then
+							statusLabel.Text = "Status: Memulai mining..."
+							triggerMinePrompt(prompt)
+							task.wait(0.7)
+						else
+							statusLabel.Text = "Status: Dekati batu kristal..."
+							task.wait(0.4)
+						end
+					else
+						statusLabel.Text = "Status: Tekan [E] pada kristal..."
+						task.wait(0.3)
+					end
+				else
+					statusLabel.Text = "Status: Equip Pickaxe dulu!"
+					task.wait(1)
+				end
+			else
+				local startTime = os.clock()
+				while _G.AutoMineEnabled and getMiningMinigameState() do
+					task.wait(0.1)
+				end
+				if os.clock() - startTime >= 1.0 then
+					crystalMinedCount += 1
+					if updateUI then updateUI() end
+				end
+				task.wait(0.5)
+			end
+		else
+			task.wait(0.3)
+		end
+	end
+end)
