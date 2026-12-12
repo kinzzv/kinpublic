@@ -1,18 +1,22 @@
 -- AUTO MINING IDH - PERFECTION EDITION
 -- Optimized for Long-Running Sessions
--- SILENT CLICK EDITION v4 (no stray click / no self-swing after minigame ends)
+-- SILENT CLICK EDITION v5 (Anti-AFK + Discord Webhook Alert)
 
 -- =====================================================================
 -- KONFIGURASI KEYBIND (BISA DI-CUSTOM SENDIRI)
 -- Ubah bagian Enum.KeyCode.C di bawah ini dengan tombol yang kamu mau.
 -- =====================================================================
 _G.ToggleKey = Enum.KeyCode.C 
+_G.AntiAFKEnabled = true -- Fitur Anti-AFK
+_G.WebhookURL = "https://discord.com/api/webhooks/1581290602769940520/IYIz8cKGn1KUiTraFd9yG0CVGbLYSkypvL4vVZ34OjIzZUzVlR1iaadmmgQ6NEtzAbKf"
 -- =====================================================================
 
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
 local VirtualInputManager = game:GetService("VirtualInputManager")
+local HttpService = game:GetService("HttpService")
+local SoundService = game:GetService("SoundService")
 
 local LocalPlayer = Players.LocalPlayer
 local PlayerGui = LocalPlayer:WaitForChild("PlayerGui")
@@ -46,6 +50,28 @@ pcall(function() CoreGui = game:GetService("CoreGui") end)
 local SEARCH_ROOTS = { PlayerGui, workspace }
 if CoreGui then table.insert(SEARCH_ROOTS, CoreGui) end
 -- ===============================================================
+
+-- =====================================================================
+-- WEBHOOK FUNCTION
+-- =====================================================================
+local function sendWebhook(content)
+    if not _G.WebhookURL or _G.WebhookURL == "" then return end
+    local data = HttpService:JSONEncode({ content = content })
+    local headers = { ["Content-Type"] = "application/json" }
+    
+    local success = pcall(function()
+        if syn and syn.request then
+            syn.request({ Url = _G.WebhookURL, Method = "POST", Headers = headers, Body = data })
+        elseif request then
+            request({ Url = _G.WebhookURL, Method = "POST", Headers = headers, Body = data })
+        elseif http_request then
+            http_request({ Url = _G.WebhookURL, Method = "POST", Headers = headers, Body = data })
+        end
+    end)
+    if not success then
+        print("Gagal mengirim webhook. Pastikan executor mendukung HTTP request.")
+    end
+end
 
 local function getProtectedGuiParent()
 	if typeof(gethui) == "function" then
@@ -276,7 +302,6 @@ local function getTransparencyAtTime(tKeys, t)
 	return 0
 end
 
--- Logika Deteksi Zona Kuning (Perfect)
 local function checkNeedleShouldClick(container)
 	local descendants = container:GetDescendants()
 
@@ -426,12 +451,7 @@ local function checkNeedleShouldClick(container)
 	return false, centerPos
 end
 
--- =====================================================================
--- [FIXED v4] SILENT CLICK - klik dilakukan async + guard real-time
--- agar TIDAK ada klik nyasar / pickaxe mukul sendiri setelah minigame
--- =====================================================================
 local function performMineClick(container, centerPos, miningLayer)
-	-- Helper: validasi real-time sebelum SETIAP klik dikirim
 	local function canClick()
 		if not _G.AutoMineEnabled then return false end
 		if not isMiningStateValid() then return false end
@@ -451,7 +471,6 @@ local function performMineClick(container, centerPos, miningLayer)
 	local clickX = centerPos and centerPos.X or (cam.ViewportSize.X * 0.5)
 	local clickY = centerPos and centerPos.Y or (cam.ViewportSize.Y * 0.5)
 
-	-- 1) firesignal (sinkron, aman - tidak memicu animasi world)
 	if typeof(firesignal) == "function" and miningLayer and canClick() then
 		local bestBtn, bestScore = nil, -math.huge
 		for _, desc in ipairs(miningLayer:GetDescendants()) do
@@ -476,26 +495,20 @@ local function performMineClick(container, centerPos, miningLayer)
 		end
 	end
 
-	-- 2) VIM utama (klik tengah) - dibungkus task.spawn + delay + guard
-	-- Ini yang mencegah pickaxe swing kalau minigame tutup di antara frame
 	task.spawn(function()
-		task.wait(0.01) -- beri 1 frame untuk state game ter-update
+		task.wait(0.01)
 		if not canClick() then return end
 		pcall(function()
 			VirtualInputManager:SendMouseButtonEvent(clickX, clickY, 0, true, game, 1)
 		end)
 		task.wait(0.005)
-		if not canClick() then
-			-- batalkan up jika minigame sudah tutup -> pickaxe tidak swing
-			return
-		end
+		if not canClick() then return end
 		pcall(function()
 			VirtualInputManager:SendMouseButtonEvent(clickX, clickY, 0, false, game, 1)
 		end)
 	end)
 	table.insert(methods, "VI")
 
-	-- 3) Extra burst 4-titik: async + delay + guard per klik
 	if centerPos then
 		task.spawn(function()
 			task.wait(0.02)
@@ -514,7 +527,6 @@ local function performMineClick(container, centerPos, miningLayer)
 		end)
 	end
 
-	-- 4) non-silent (hanya jika Silent OFF)
 	if _G.SilentClick == false then
 		task.spawn(function()
 			task.wait(0.03)
@@ -542,7 +554,8 @@ local function createMenuUI()
 	screenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
 	screenGui.Parent = guiParent
 
-	local expandedSize = UDim2.new(0, 236, 0, 263)
+	-- Diperpanjang untuk menampung tombol Anti-AFK
+	local expandedSize = UDim2.new(0, 236, 0, 297) 
 	local minimizedSize = UDim2.new(0, 236, 0, 44)
 	local isMinimized = false
 
@@ -587,7 +600,7 @@ local function createMenuUI()
 	subTitle.TextSize = 11
 	subTitle.TextColor3 = Color3.fromRGB(150, 175, 215)
 	subTitle.TextXAlignment = Enum.TextXAlignment.Left
-	subTitle.Text = "by: kins (Silent v4)"
+	subTitle.Text = "by: kins (Silent v5)"
 	subTitle.Parent = panel
 
 	local minimizeBtn = Instance.new("TextButton")
@@ -669,10 +682,25 @@ local function createMenuUI()
 	silentBtnCorner.CornerRadius = UDim.new(0, 7)
 	silentBtnCorner.Parent = silentBtn
 
+	-- Tombol Anti-AFK Baru
+	local afkBtn = Instance.new("TextButton")
+	afkBtn.Name = "AfkBtn"
+	afkBtn.Size = UDim2.new(1, -20, 0, 28)
+	afkBtn.Position = UDim2.new(0, 10, 0, 148)
+	afkBtn.Font = Enum.Font.GothamBold
+	afkBtn.TextSize = 11
+	afkBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+	afkBtn.BorderSizePixel = 0
+	afkBtn.Parent = contentHolder
+
+	local afkBtnCorner = Instance.new("UICorner")
+	afkBtnCorner.CornerRadius = UDim.new(0, 7)
+	afkBtnCorner.Parent = afkBtn
+
 	local counterLabel = Instance.new("TextLabel")
 	counterLabel.Name = "CounterLabel"
 	counterLabel.Size = UDim2.new(1, -20, 0, 18)
-	counterLabel.Position = UDim2.new(0, 10, 0, 150)
+	counterLabel.Position = UDim2.new(0, 10, 0, 184)
 	counterLabel.BackgroundTransparency = 1
 	counterLabel.Font = Enum.Font.GothamSemibold
 	counterLabel.TextSize = 12
@@ -683,7 +711,7 @@ local function createMenuUI()
 	local statusLabel = Instance.new("TextLabel")
 	statusLabel.Name = "StatusLabel"
 	statusLabel.Size = UDim2.new(1, -20, 0, 14)
-	statusLabel.Position = UDim2.new(0, 10, 0, 172)
+	statusLabel.Position = UDim2.new(0, 10, 0, 206)
 	statusLabel.BackgroundTransparency = 1
 	statusLabel.Font = Enum.Font.Gotham
 	statusLabel.TextSize = 10
@@ -695,7 +723,7 @@ local function createMenuUI()
 	local methodsLabel = Instance.new("TextLabel")
 	methodsLabel.Name = "MethodsLabel"
 	methodsLabel.Size = UDim2.new(1, -20, 0, 14)
-	methodsLabel.Position = UDim2.new(0, 10, 0, 188)
+	methodsLabel.Position = UDim2.new(0, 10, 0, 222)
 	methodsLabel.BackgroundTransparency = 1
 	methodsLabel.Font = Enum.Font.Gotham
 	methodsLabel.TextSize = 9
@@ -707,7 +735,7 @@ local function createMenuUI()
 	local hintLabel = Instance.new("TextLabel")
 	hintLabel.Name = "HintLabel"
 	hintLabel.Size = UDim2.new(1, -20, 0, 14)
-	hintLabel.Position = UDim2.new(0, 10, 0, 208)
+	hintLabel.Position = UDim2.new(0, 10, 0, 242)
 	hintLabel.BackgroundTransparency = 1
 	hintLabel.Font = Enum.Font.Gotham
 	hintLabel.TextSize = 10
@@ -728,6 +756,7 @@ local function createMenuUI()
 		local promptOn = _G.AutoTriggerPrompt == true
 		local perfectOn = _G.AutoPerfectEnabled == true
 		local silentOn = _G.SilentClick == true
+		local afkOn = _G.AntiAFKEnabled == true
 
 		toggleMineBtn.Text = mineOn and "AUTO MINE: ON" or "AUTO MINE: OFF"
 		toggleMineBtn.BackgroundColor3 = mineOn and Color3.fromRGB(35, 160, 75) or Color3.fromRGB(190, 48, 56)
@@ -740,6 +769,9 @@ local function createMenuUI()
 
 		silentBtn.Text = silentOn and "SILENT CLICK: ON" or "SILENT CLICK: OFF"
 		silentBtn.BackgroundColor3 = silentOn and Color3.fromRGB(85, 60, 160) or Color3.fromRGB(95, 100, 115)
+
+		afkBtn.Text = afkOn and "ANTI-AFK: ON" or "ANTI-AFK: OFF"
+		afkBtn.BackgroundColor3 = afkOn and Color3.fromRGB(45, 140, 140) or Color3.fromRGB(95, 100, 115)
 
 		counterLabel.Text = "Kristal: " .. tostring(crystalMinedCount)
 	end
@@ -784,10 +816,14 @@ local function createMenuUI()
 		_G.SilentClick = not (_G.SilentClick == true)
 		refresh()
 	end)
+	
+	afkBtn.MouseButton1Click:Connect(function()
+		_G.AntiAFKEnabled = not (_G.AntiAFKEnabled == true)
+		refresh()
+	end)
 
 	UserInputService.InputBegan:Connect(function(input, gameProcessed)
 		if gameProcessed then return end
-
 		if input.KeyCode == _G.ToggleKey then
 			toggleAutoMine()
 		elseif input.KeyCode == Enum.KeyCode.N then
@@ -800,6 +836,95 @@ end
 
 local statusLabel, methodsLabel = createMenuUI()
 
+-- =====================================================================
+-- ANTI-AFK & CAPTCHA DETECTOR SYSTEM
+-- =====================================================================
+task.spawn(function()
+    local lastCaptchaNotify = 0
+    while true do
+        task.wait(2) -- Scan setiap 2 detik
+        
+        -- 1. FITUR ANTI-AFK (Cegah Captcha Muncul)
+        if _G.AutoMineEnabled and _G.AntiAFKEnabled then
+            if not getMiningMinigameState() then
+                -- Pura-pura ngetik spasi dan goyang karakter sedikit
+                pcall(function()
+                    VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.Space, false, game)
+                    task.wait(0.1)
+                    VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.Space, false, game)
+                    
+                    local char = LocalPlayer.Character
+                    if char and char:FindFirstChild("HumanoidRootPart") then
+                        char.HumanoidRootPart.CFrame = char.HumanoidRootPart.CFrame * CFrame.Angles(0, math.rad(math.random(-2,2)), 0)
+                    end
+                end)
+            end
+        end
+
+        -- 2. FITUR DETEKSI CAPTCHA (Jika Captcha tetap muncul)
+        if _G.AutoMineEnabled then
+            local isCaptchaActive = false
+            
+            -- Cari text "CEK SEBENTAR" atau "ketik angka" di PlayerGui
+            for _, gui in ipairs(LocalPlayer.PlayerGui:GetDescendants()) do
+                if gui:IsA("TextLabel") and gui.Visible then
+                    local text = string.lower(gui.Text)
+                    if string.find(text, "cek sebentar") or string.find(text, "ketik angka") then
+                        isCaptchaActive = true
+                        break
+                    end
+                end
+            end
+            
+            if isCaptchaActive then
+                -- Cooldown 30 detik agar webhook tidak spam
+                if (os.clock() - lastCaptchaNotify) > 30 then
+                    lastCaptchaNotify = os.clock()
+                    
+                    -- Matikan Auto Mine
+                    _G.AutoMineEnabled = false
+                    if updateUI then updateUI() end
+                    if statusLabel then statusLabel.Text = "Status: CAPTCHA MUNCUL! (Cek Discord)" end
+                    
+                    -- Mainkan suara alarm
+                    pcall(function()
+                        local sound = Instance.new("Sound")
+                        sound.SoundId = "rbxassetid://4590662762"
+                        sound.Volume = 10
+                        sound.Parent = SoundService
+                        sound:Play()
+                    end)
+                    
+                    -- Kirim Discord Webhook
+                    local timeNow = os.date("%Y-%m-%d %H:%M:%S")
+                    sendWebhook("**⚠️ CAPTCHA MUNCUL DI INDO HANGOUT!**\n**Waktu:** "..timeNow.."\nAuto-Mining telah berhenti. Silakan buka Roblox dan isi captcha secara manual!")
+                    print("Webhook Alert Terkirim!")
+                end
+            end
+        end
+    end
+end)
+
+-- =====================================================================
+-- ANTI-AFK JEDA 60 DETIK (Terpisah agar tidak membebani loop scan)
+-- =====================================================================
+task.spawn(function()
+    while true do
+        task.wait(60) -- Setiap 60 detik
+        if _G.AutoMineEnabled and _G.AntiAFKEnabled then
+            pcall(function()
+                -- Pura-pura menekan tombol W
+                VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.W, false, game)
+                task.wait(0.1)
+                VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.W, false, game)
+            end)
+        end
+    end
+end)
+
+-- =====================================================================
+-- MAIN LOOPS
+-- =====================================================================
 RunService.RenderStepped:Connect(function()
 	if not _G.AutoMineEnabled then return end
 
