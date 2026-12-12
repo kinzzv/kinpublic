@@ -1,6 +1,6 @@
 -- AUTO MINING IDH - PERFECT MATH EDITION (100% NO MISS)
 -- Berdasarkan source code asli MiningLocalScript
--- Optimized Anti-AFK (No Drift, Jump 1 Hour)
+-- Anti-AFK: LeftCtrl tiap 15s, W + Jump tiap 1 jam
 
 -- =====================================================================
 -- KONFIGURASI KEYBIND (BISA DI-CUSTOM SENDIRI)
@@ -22,8 +22,8 @@ local PlayerGui = LocalPlayer:WaitForChild("PlayerGui")
 
 _G.AutoMineEnabled = false
 _G.AutoTriggerPrompt = true
-_G.AutoPerfectEnabled = true -- Selalu fokus ke zona kuning (Perfect)
-_G.SilentClick = true        -- true = klik virtual tanpa gerak kursor
+_G.AutoPerfectEnabled = true
+_G.SilentClick = true
 
 local crystalMinedCount = 0
 local lastClickTime = 0
@@ -185,35 +185,27 @@ local function checkPerfectMath()
     
     if not Needle or not GoodArc then return false end
 
-    -- Ambil rotasi jarum dan zona (dalam bentuk 0-1)
     local needleRot = (Needle.Rotation % 360) / 360
     local goodArcRot = (GoodArc.Rotation % 360) / 360
-    
-    -- Rumus dari source code game: v3.Zone = goodArcRot - 0.0625
     local zoneStart = goodArcRot - 0.0625
     
-    -- Prediksi posisi jarum 40ms ke depan untuk mengantisipasi ping
-    local speed = 0.85 -- Kecepatan putaran dari game
+    local speed = 0.85
     local pingComp = 0.04 
     local predictedNeedle = (needleRot + (speed * pingComp)) % 1
-    
-    -- Rumus asli: v74 = (v73 - v3.Zone + 0.5) % 1 - 0.5
     local v74 = (predictedNeedle - zoneStart + 0.5) % 1 - 0.5
     
     debugInfoText = string.format("Math: %.3f", v74)
 
-    -- Cek apakah masuk zona Perfect (0.095 sampai 0.129 sesuai source code)
     if v74 >= 0.095 and v74 <= 0.129 then
         return true
     end
-    
     return false
 end
 -- =====================================================================
 
 local function performPerfectClick()
     local now = os.clock()
-    if now - lastClickTime < 0.05 then return end -- Cooldown ketat agar tidak spam
+    if now - lastClickTime < 0.05 then return end
     lastClickTime = now
 
     task.spawn(function()
@@ -285,7 +277,7 @@ local function createMenuUI()
 	subTitle.TextSize = 11
 	subTitle.TextColor3 = Color3.fromRGB(150, 175, 215)
 	subTitle.TextXAlignment = Enum.TextXAlignment.Left
-	subTitle.Text = "by: kins (Math Perfect v6.1)"
+	subTitle.Text = "by: kins (Math Perfect v6.3)"
 	subTitle.Parent = panel
 
 	local minimizeBtn = Instance.new("TextButton")
@@ -510,10 +502,10 @@ end
 local statusLabel, methodsLabel = createMenuUI()
 
 -- =====================================================================
--- SISTEM ANTI-AFK BARU (Anti Geser & Jump 1 Jam Sekali)
+-- SISTEM ANTI-AFK (LeftCtrl tiap 15s, W + Jump tiap 1 jam)
 -- =====================================================================
-local lastJumpTime = os.clock()
-local lastMicroMoveTime = os.clock()
+local lastCtrlTime = os.clock()
+local lastHourlyActionTime = os.clock()   -- gabungan W + jump
 
 task.spawn(function()
     while true do
@@ -523,21 +515,29 @@ task.spawn(function()
             local currentTime = os.clock()
 
             -- 1. MICRO MOVEMENT (Setiap 15 detik)
-            -- Hanya menekan tombol Shift kiri (tidak menggerakkan karakter)
-            -- Sangat aman dan tidak akan membuat karakter maju/mundur
-            if currentTime - lastMicroMoveTime >= 15 then
-                lastMicroMoveTime = currentTime
+            -- Hanya menekan LeftCtrl (tidak menggerakkan karakter)
+            if currentTime - lastCtrlTime >= 15 then
+                lastCtrlTime = currentTime
                 pcall(function()
-                    local keyToPress = Enum.KeyCode.LeftShift
-                    VirtualInputManager:SendKeyEvent(true, keyToPress, false, game)
+                    VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.LeftControl, false, game)
                     task.wait(0.1)
-                    VirtualInputManager:SendKeyEvent(false, keyToPress, false, game)
+                    VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.LeftControl, false, game)
                 end)
             end
 
-            -- 2. LOMPAT (Setiap 1 Jam / 3600 detik)
-            if currentTime - lastJumpTime >= 3600 then
-                lastJumpTime = currentTime
+            -- 2. AKSI PER JAM (Setiap 1 jam = 3600 detik)
+            -- Menekan W sebentar (0.2 detik) + melompat
+            if currentTime - lastHourlyActionTime >= 3600 then
+                lastHourlyActionTime = currentTime
+
+                -- Tekan W sebentar
+                pcall(function()
+                    VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.W, false, game)
+                    task.wait(0.2)
+                    VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.W, false, game)
+                end)
+
+                -- Lompat
                 pcall(function()
                     local char = LocalPlayer.Character
                     local humanoid = char and char:FindFirstChildOfClass("Humanoid")
@@ -551,7 +551,7 @@ task.spawn(function()
 end)
 
 -- =====================================================================
--- CAPTCHA DETECTOR SYSTEM (Mendeteksi jika ada tes bot manual)
+-- CAPTCHA DETECTOR SYSTEM
 -- =====================================================================
 task.spawn(function()
     local lastCaptchaNotify = 0
@@ -608,7 +608,6 @@ RunService.RenderStepped:Connect(function()
 				performPerfectClick()
 			end
 		else
-			-- Fallback: Jika Perfection OFF, tembak semua area Good (toleransi lebar)
 			local MiningGui = PlayerGui:FindFirstChild("Mining")
 			local Holder = MiningGui and MiningGui:FindFirstChild("Holder")
 			if Holder then
