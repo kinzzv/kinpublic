@@ -1,6 +1,6 @@
 -- AUTO MINING IDH - PERFECT MATH EDITION (100% NO MISS)
 -- Berdasarkan source code asli MiningLocalScript
--- Optimized for Long-Running Sessions
+-- Optimized Anti-AFK (No Drift, Jump 1 Hour)
 
 -- =====================================================================
 -- KONFIGURASI KEYBIND (BISA DI-CUSTOM SENDIRI)
@@ -216,7 +216,6 @@ local function performPerfectClick()
     if now - lastClickTime < 0.05 then return end -- Cooldown ketat agar tidak spam
     lastClickTime = now
 
-    -- Hanya butuh 1 metode klik karena timing sudah 100% akurat
     task.spawn(function()
         pcall(function()
             VirtualInputManager:SendMouseButtonEvent(0, 0, 0, true, game, 1)
@@ -286,7 +285,7 @@ local function createMenuUI()
 	subTitle.TextSize = 11
 	subTitle.TextColor3 = Color3.fromRGB(150, 175, 215)
 	subTitle.TextXAlignment = Enum.TextXAlignment.Left
-	subTitle.Text = "by: kins (Math Perfect v6)"
+	subTitle.Text = "by: kins (Math Perfect v6.1)"
 	subTitle.Parent = panel
 
 	local minimizeBtn = Instance.new("TextButton")
@@ -455,7 +454,7 @@ local function createMenuUI()
 		silentBtn.Text = silentOn and "SILENT CLICK: ON" or "SILENT CLICK: OFF"
 		silentBtn.BackgroundColor3 = silentOn and Color3.fromRGB(85, 60, 160) or Color3.fromRGB(95, 100, 115)
 
-		afkBtn.Text = afkOn and "ANTI-AFK: ON" or "ANTI-AFK: OFF"
+		afkBtn.Text = afkOn and "ANTI-AFK (SAFE): ON" or "ANTI-AFK (SAFE): OFF"
 		afkBtn.BackgroundColor3 = afkOn and Color3.fromRGB(45, 140, 140) or Color3.fromRGB(95, 100, 115)
 
 		counterLabel.Text = "Kristal: " .. tostring(crystalMinedCount)
@@ -510,20 +509,54 @@ end
 
 local statusLabel, methodsLabel = createMenuUI()
 
--- ANTI-AFK & CAPTCHA DETECTOR SYSTEM
+-- =====================================================================
+-- SISTEM ANTI-AFK BARU (Anti Geser & Jump 1 Jam Sekali)
+-- =====================================================================
+local lastJumpTime = os.clock()
+local lastMicroMoveTime = os.clock()
+
+task.spawn(function()
+    while true do
+        task.wait(1)
+        
+        if _G.AutoMineEnabled and _G.AntiAFKEnabled then
+            local currentTime = os.clock()
+
+            -- 1. MICRO MOVEMENT (Setiap 15 detik)
+            -- Hanya menekan tombol Shift kiri (tidak menggerakkan karakter)
+            -- Sangat aman dan tidak akan membuat karakter maju/mundur
+            if currentTime - lastMicroMoveTime >= 15 then
+                lastMicroMoveTime = currentTime
+                pcall(function()
+                    local keyToPress = Enum.KeyCode.LeftShift
+                    VirtualInputManager:SendKeyEvent(true, keyToPress, false, game)
+                    task.wait(0.1)
+                    VirtualInputManager:SendKeyEvent(false, keyToPress, false, game)
+                end)
+            end
+
+            -- 2. LOMPAT (Setiap 1 Jam / 3600 detik)
+            if currentTime - lastJumpTime >= 3600 then
+                lastJumpTime = currentTime
+                pcall(function()
+                    local char = LocalPlayer.Character
+                    local humanoid = char and char:FindFirstChildOfClass("Humanoid")
+                    if humanoid then
+                        humanoid.Jump = true
+                    end
+                end)
+            end
+        end
+    end
+end)
+
+-- =====================================================================
+-- CAPTCHA DETECTOR SYSTEM (Mendeteksi jika ada tes bot manual)
+-- =====================================================================
 task.spawn(function()
     local lastCaptchaNotify = 0
     while true do
         task.wait(2)
-        if _G.AutoMineEnabled and _G.AntiAFKEnabled then
-            if not isMiningActive() then
-                pcall(function()
-                    VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.Space, false, game)
-                    task.wait(0.1)
-                    VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.Space, false, game)
-                end)
-            end
-        end
         if _G.AutoMineEnabled then
             local isCaptchaActive = false
             for _, gui in ipairs(LocalPlayer.PlayerGui:GetDescendants()) do
@@ -570,7 +603,6 @@ RunService.RenderStepped:Connect(function()
 			if lastMethodsUsed ~= "" and methodsLabel then methodsLabel.Text = "Methods: " .. lastMethodsUsed end
 		end
 
-		-- Gunakan rumus matematika 100% akurat jika fitur Perfection ON
 		if _G.AutoPerfectEnabled then
 			if checkPerfectMath() then
 				performPerfectClick()
@@ -587,7 +619,6 @@ RunService.RenderStepped:Connect(function()
 					local goodArcRot = (GoodArc.Rotation % 360) / 360
 					local zoneStart = goodArcRot - 0.0625
 					local v74 = (needleRot - zoneStart + 0.5) % 1 - 0.5
-					-- Toleransi Good: -0.008 sampai 0.133
 					if v74 >= -0.008 and v74 <= 0.133 then
 						performPerfectClick()
 					end
