@@ -1,13 +1,21 @@
 -- AUTO MINING IDH - PERFECT MATH EDITION (100% NO MISS)
 -- Berdasarkan source code asli MiningLocalScript
 -- Anti-AFK: LeftCtrl tiap 15s, W + Jump tiap 1 jam
+-- + TELEGRAM ALERT & SYSTEM ALARM (v7.5)
 
 -- =====================================================================
--- KONFIGURASI KEYBIND (BISA DI-CUSTOM SENDIRI)
+-- KONFIGURASI KEYBIND & NOTIFIKASI
 -- =====================================================================
 _G.ToggleKey = Enum.KeyCode.C 
 _G.AntiAFKEnabled = true
+
+-- 1. DISCORD WEBHOOK
 _G.WebhookURL = "https://discord.com/api/webhooks/1581290602769940520/IYIz8cKGn1KUiTraFd9yG0CVGbLYSkypvL4vVZ34OjIzZUzVlR1iaadmmgQ6NEtzAbKf"
+
+-- 2. TELEGRAM BOT (Sangat Direkomendasikan untuk Notif ke HP)
+-- Dapatkan Token dari @BotFather, dan ID dari @userinfobot
+_G.TelegramToken = "9229773313:AAHsAXFZFLDBNvic-ZDRaKwOrEuTIw5dZ4A" 
+_G.TelegramChatID = "6956644032"
 -- =====================================================================
 
 local Players = game:GetService("Players")
@@ -41,7 +49,9 @@ local SEARCH_ROOTS = { PlayerGui, workspace }
 if CoreGui then table.insert(SEARCH_ROOTS, CoreGui) end
 -- ===============================================================
 
--- WEBHOOK FUNCTION
+-- =====================================================================
+-- FUNGSI NOTIFIKASI (WEBHOOK & TELEGRAM)
+-- =====================================================================
 local function sendWebhook(content)
     if not _G.WebhookURL or _G.WebhookURL == "" then return end
     local data = HttpService:JSONEncode({ content = content })
@@ -57,6 +67,23 @@ local function sendWebhook(content)
     end)
 end
 
+local function sendTelegramAlert(message)
+    if _G.TelegramToken == "" or _G.TelegramToken == "ISI_TOKEN_DISINI" then return end
+    local url = "https://api.telegram.org/bot".._G.TelegramToken.."/sendMessage"
+    local data = HttpService:JSONEncode({ chat_id = _G.TelegramChatID, text = message, parse_mode = "Markdown" })
+    local headers = { ["Content-Type"] = "application/json" }
+    pcall(function()
+        if syn and syn.request then
+            syn.request({ Url = url, Method = "POST", Headers = headers, Body = data })
+        elseif request then
+            request({ Url = url, Method = "POST", Headers = headers, Body = data })
+        end
+    end)
+end
+
+-- =====================================================================
+-- FUNGSI UTAMA MINING
+-- =====================================================================
 local function getProtectedGuiParent()
 	if typeof(gethui) == "function" then
 		local ok, res = pcall(gethui)
@@ -218,6 +245,9 @@ local function performPerfectClick()
     lastMethodsUsed = "PerfectMath_VI"
 end
 
+-- =====================================================================
+-- UI MENU
+-- =====================================================================
 local function createMenuUI()
 	local guiParent = getProtectedGuiParent()
 	for _, root in ipairs({ guiParent, PlayerGui }) do
@@ -277,7 +307,7 @@ local function createMenuUI()
 	subTitle.TextSize = 11
 	subTitle.TextColor3 = Color3.fromRGB(150, 175, 215)
 	subTitle.TextXAlignment = Enum.TextXAlignment.Left
-	subTitle.Text = "by: kins (Math Perfect v6.3)"
+	subTitle.Text = "by: kins (Math Perfect + TG Alert)"
 	subTitle.Parent = panel
 
 	local minimizeBtn = Instance.new("TextButton")
@@ -551,38 +581,67 @@ task.spawn(function()
 end)
 
 -- =====================================================================
--- CAPTCHA DETECTOR SYSTEM
+-- CAPTCHA DETECTOR SYSTEM (ALARM LOOPING + TELEGRAM)
 -- =====================================================================
+local captchaAlarmSound = Instance.new("Sound")
+captchaAlarmSound.SoundId = "rbxassetid://4590662762" 
+captchaAlarmSound.Volume = 10
+captchaAlarmSound.Looped = true
+captchaAlarmSound.Parent = SoundService
+
 task.spawn(function()
     local lastCaptchaNotify = 0
+    local isAlarmPlaying = false
+    
     while true do
-        task.wait(2)
+        task.wait(2) -- Scan setiap 2 detik
+        
         if _G.AutoMineEnabled then
             local isCaptchaActive = false
+            
+            -- Deteksi Captcha (Angka / Gambar)
             for _, gui in ipairs(LocalPlayer.PlayerGui:GetDescendants()) do
                 if gui:IsA("TextLabel") and gui.Visible then
                     local text = string.lower(gui.Text)
-                    if string.find(text, "cek sebentar") or string.find(text, "ketik angka") then
+                    if string.find(text, "cek sebentar") or string.find(text, "ketik angka") or string.find(text, "ketuk semua") then
                         isCaptchaActive = true
                         break
                     end
                 end
             end
+            
             if isCaptchaActive then
-                if (os.clock() - lastCaptchaNotify) > 30 then
+                -- Nyalakan Alarm Suara di dalam Game (Looping)
+                if not isAlarmPlaying then
+                    captchaAlarmSound:Play()
+                    isAlarmPlaying = true
+                end
+
+                if (os.clock() - lastCaptchaNotify) > 15 then -- Jeda notifikasi 15 detik
                     lastCaptchaNotify = os.clock()
-                    _G.AutoMineEnabled = false
+                    
+                    _G.AutoMineEnabled = false 
                     if updateUI then updateUI() end
-                    if statusLabel then statusLabel.Text = "Status: CAPTCHA MUNCUL! (Cek Discord)" end
-                    pcall(function()
-                        local sound = Instance.new("Sound")
-                        sound.SoundId = "rbxassetid://4590662762"
-                        sound.Volume = 10
-                        sound.Parent = SoundService
-                        sound:Play()
-                    end)
-                    local timeNow = os.date("%Y-%m-%d %H:%M:%S")
-                    sendWebhook("**⚠️ CAPTCHA MUNCUL DI INDO HANGOUT!**\n**Waktu:** "..timeNow.."\nAuto-Mining telah berhenti. Silakan buka Roblox dan isi captcha secara manual!")
+                    if statusLabel then statusLabel.Text = "Status: CAPTCHA! (Cek HP!)" end
+                    
+                    -- Bunyikan Beep Laptop (Windows)
+                    pcall(function() os.execute("powershell [console]::beep(1000, 1000)") end)
+                    
+                    -- KIRIM NOTIFIKASI KE HP VIA TELEGRAM & DISCORD
+                    local timeNow = os.date("%H:%M:%S")
+                    local msg = "🚨 *CAPTCHA MUNCUL DI LAPTOP!* 🚨\n\nWaktu: "..timeNow.."\nAuto-Mining berhenti. Tolong bangun dan buka laptop kamu untuk mengisi captcha!"
+                    
+                    sendTelegramAlert(msg) 
+                    sendWebhook(msg)       
+                end
+            else
+                -- Matikan Alarm jika Captcha sudah hilang
+                if isAlarmPlaying then
+                    captchaAlarmSound:Stop()
+                    isAlarmPlaying = false
+                    if _G.AutoMineEnabled == false and statusLabel then
+                        statusLabel.Text = "Status: Captcha Selesai. Silakan nyalakan Auto Mine."
+                    end
                 end
             end
         end
