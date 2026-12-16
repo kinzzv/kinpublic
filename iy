@@ -2954,7 +2954,7 @@ currentScroll = Color3.fromRGB(78,78,79)
 
 defaultGuiScale = IsOnMobile and 0.9 or 1
 defaultsettings = {
-	prefix = ',';
+	prefix = ';';
 	StayOpen = false;
 	guiScale = defaultGuiScale;
 	espTransparency = 0.3;
@@ -2977,7 +2977,7 @@ defaultsettings = {
 defaults = HttpService:JSONEncode(defaultsettings)
 nosaves = false
 useFactorySettings = function()
-	prefix = ','
+	prefix = ';'
 	StayOpen = false
 	guiScale = defaultGuiScale
 	KeepInfYield = true
@@ -3148,11 +3148,6 @@ function saves()
 end
 
 saves()
-
--- Command Bar hotkey: comma (,). Keep the existing command engine/history/autocomplete.
-prefix = ','
-PrefixBox.Text = prefix
-Cmdbar.PlaceholderText = "Command Bar (,)"
 
 function updatesaves()
 	if nosaves == false and writefileExploit() then
@@ -14072,3 +14067,156 @@ task.defer(function()
 		end
 	end)
 end)
+
+
+-- KINOV SC-style Command Bar overlay (integrated with this script's IY command engine)
+-- Default toggle key: comma (,)
+do
+	local commandBarParent = Players.LocalPlayer:FindFirstChildOfClass("PlayerGui")
+	pcall(function()
+		if gethui then commandBarParent = gethui() end
+	end)
+	if not commandBarParent then
+		commandBarParent = Players.LocalPlayer:WaitForChild("PlayerGui")
+	end
+
+	local oldCommandBar = commandBarParent:FindFirstChild("KINOVStyleCommandBar")
+	if oldCommandBar then oldCommandBar:Destroy() end
+
+	local commandGui = Instance.new("ScreenGui")
+	commandGui.Name = "KINOVStyleCommandBar"
+	commandGui.ResetOnSpawn = false
+	commandGui.IgnoreGuiInset = true
+	commandGui.DisplayOrder = 1000000
+	commandGui.Enabled = false
+	commandGui.Parent = commandBarParent
+
+	local inputFrame = Instance.new("Frame")
+	inputFrame.Name = "ClassicCommandBar"
+	inputFrame.Size = UDim2.new(0, 250, 0, 30)
+	inputFrame.AnchorPoint = Vector2.new(1, 1)
+	inputFrame.Position = UDim2.new(1, -18, 1, -18)
+	inputFrame.BackgroundColor3 = Color3.fromRGB(16, 18, 22)
+	inputFrame.BackgroundTransparency = 0.18
+	inputFrame.BorderSizePixel = 0
+	inputFrame.Parent = commandGui
+
+	local frameCorner = Instance.new("UICorner")
+	frameCorner.CornerRadius = UDim.new(0, 7)
+	frameCorner.Parent = inputFrame
+
+	local frameStroke = Instance.new("UIStroke")
+	frameStroke.Color = Color3.fromRGB(105, 115, 130)
+	frameStroke.Transparency = 0.35
+	frameStroke.Thickness = 1
+	frameStroke.Parent = inputFrame
+
+	local cmdInput = Instance.new("TextBox")
+	cmdInput.Name = "CommandInput"
+	cmdInput.Size = UDim2.new(1, -16, 1, 0)
+	cmdInput.Position = UDim2.new(0, 8, 0, 0)
+	cmdInput.BackgroundTransparency = 1
+	cmdInput.ClearTextOnFocus = false
+	cmdInput.PlaceholderText = "Type Command"
+	cmdInput.PlaceholderColor3 = Color3.fromRGB(185, 192, 204)
+	cmdInput.Text = ""
+	cmdInput.TextColor3 = Color3.fromRGB(245, 247, 252)
+	cmdInput.Font = Enum.Font.SourceSans
+	cmdInput.TextSize = 16
+	cmdInput.TextXAlignment = Enum.TextXAlignment.Left
+	cmdInput.TextYAlignment = Enum.TextYAlignment.Center
+	cmdInput.Parent = inputFrame
+
+	local barOpen = false
+	local historyPosition = 0
+	local syncingText = false
+
+	local function closeCommandBar()
+		barOpen = false
+		commandGui.Enabled = false
+		pcall(function() cmdInput:ReleaseFocus() end)
+	end
+
+	local function openCommandBar()
+		barOpen = true
+		historyPosition = 0
+		commandGui.Enabled = true
+		cmdInput.Text = ""
+		task.defer(function()
+			if barOpen and cmdInput.Parent then
+				cmdInput:CaptureFocus()
+			end
+		end)
+	end
+
+	cmdInput:GetPropertyChangedSignal("Text"):Connect(function()
+		if syncingText then return end
+		if typeof(Cmdbar) == "Instance" and Cmdbar:IsA("TextBox") then
+			syncingText = true
+			Cmdbar.Text = cmdInput.Text
+			pcall(function() IndexContents(cmdInput.Text, true, true) end)
+			syncingText = false
+		end
+	end)
+
+	cmdInput.FocusLost:Connect(function(enterPressed)
+		if enterPressed then
+			local commandText = cmdInput.Text:gsub("^%s+", ""):gsub("%s+$", "")
+			if commandText ~= "" and typeof(execCmd) == "function" then
+				execCmd(commandText, Players.LocalPlayer, true)
+			end
+		end
+		closeCommandBar()
+	end)
+
+	UserInputService.InputBegan:Connect(function(input, gameProcessed)
+		if input.UserInputType ~= Enum.UserInputType.Keyboard then return end
+
+		if barOpen then
+			if input.KeyCode == Enum.KeyCode.Escape then
+				closeCommandBar()
+				return
+			elseif input.KeyCode == Enum.KeyCode.Up then
+				historyPosition = math.min(historyPosition + 1, #cmdHistory)
+				cmdInput.Text = cmdHistory[historyPosition] or ""
+				cmdInput.CursorPosition = #cmdInput.Text + 1
+				return
+			elseif input.KeyCode == Enum.KeyCode.Down then
+				historyPosition = math.max(historyPosition - 1, 0)
+				cmdInput.Text = historyPosition == 0 and "" or (cmdHistory[historyPosition] or "")
+				cmdInput.CursorPosition = #cmdInput.Text + 1
+				return
+			elseif input.KeyCode == Enum.KeyCode.Tab then
+				if topCommand and typeof(autoComplete) == "function" then
+					pcall(function()
+						autoComplete(topCommand, cmdInput.Text)
+						cmdInput.Text = Cmdbar.Text
+					end)
+				end
+				return
+			end
+		end
+
+		if input.KeyCode == Enum.KeyCode.Comma and not gameProcessed then
+			if UserInputService:GetFocusedTextBox() == nil then
+				openCommandBar()
+			end
+		end
+	end)
+
+	UserInputService.InputBegan:Connect(function(input)
+		if not barOpen then return end
+		if input.UserInputType == Enum.UserInputType.MouseButton1
+			or input.UserInputType == Enum.UserInputType.MouseButton2
+			or input.UserInputType == Enum.UserInputType.Touch then
+			task.defer(function()
+				if not barOpen then return end
+				local pos = Vector2.new(input.Position.X, input.Position.Y)
+				local framePos, frameSize = inputFrame.AbsolutePosition, inputFrame.AbsoluteSize
+				local inside = pos.X >= framePos.X and pos.X <= framePos.X + frameSize.X
+					and pos.Y >= framePos.Y and pos.Y <= framePos.Y + frameSize.Y
+				if not inside then closeCommandBar() end
+			end)
+		end
+	end)
+end
