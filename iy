@@ -4494,6 +4494,8 @@ CMDs[#CMDs + 1] = {NAME = 'showguis', DESC = 'Shows any invisible GUIs'}
 CMDs[#CMDs + 1] = {NAME = 'unshowguis', DESC = 'Undoes showguis'}
 CMDs[#CMDs + 1] = {NAME = 'hideguis', DESC = 'Hides any GUIs in PlayerGui'}
 CMDs[#CMDs + 1] = {NAME = 'unhideguis', DESC = 'Undoes hideguis'}
+CMDs[#CMDs + 1] = {NAME = 'hideguisv2', DESC = 'Hides PlayerGui, CoreGui and executor GUI containers using the KINOV SC Hide GUIs v1 method'}
+CMDs[#CMDs + 1] = {NAME = 'unhideguisv2', DESC = 'Restores GUI visibility states saved by hideguisv2'}
 CMDs[#CMDs + 1] = {NAME = 'guidelete', DESC = 'Enables backspace to delete GUI'}
 CMDs[#CMDs + 1] = {NAME = 'unguidelete / noguidelete', DESC = 'Disables guidelete'}
 CMDs[#CMDs + 1] = {NAME = 'hideiy', DESC = 'Hides the main IY GUI'}
@@ -7934,6 +7936,105 @@ addcmd('unhideguis',{},function(args, speaker)
 		v.Visible = true
 	end
 	hiddenGUIS = {}
+end)
+
+-- KINOV SC Hide GUIs v1 port, exposed as independent v2 commands.
+-- Original Enabled states are saved and restored instead of forcing every GUI on.
+local hiddenGUIsV2States = {}
+local hiddenGUIsV2Connections = {}
+local hiddenGUIsV2Active = false
+
+local function isOurExecutorGuiV2(guiObj)
+    if not guiObj then return false end
+    -- Keep the Infinite Yield interface and command bar usable while other GUIs are hidden.
+    if PARENT and (guiObj == PARENT or guiObj:IsDescendantOf(PARENT)) then
+        return true
+    end
+    local commandGui = PlayerGui and PlayerGui:FindFirstChild('ExecutorCommandBarGui')
+    if commandGui and (guiObj == commandGui or guiObj:IsDescendantOf(commandGui)) then
+        return true
+    end
+    return false
+end
+
+local function hideSingleGuiV2(guiObj)
+    if not guiObj or not guiObj:IsA('LayerCollector') or isOurExecutorGuiV2(guiObj) then
+        return
+    end
+    if hiddenGUIsV2States[guiObj] == nil then
+        hiddenGUIsV2States[guiObj] = guiObj.Enabled
+    end
+    pcall(function()
+        guiObj.Enabled = false
+    end)
+end
+
+local function watchGuiContainerV2(container)
+    if not container then return end
+    for _, child in ipairs(container:GetChildren()) do
+        hideSingleGuiV2(child)
+    end
+    table.insert(hiddenGUIsV2Connections, container.ChildAdded:Connect(function(child)
+        if hiddenGUIsV2Active then
+            task.defer(hideSingleGuiV2, child)
+        end
+    end))
+end
+
+local function hideGuisV2()
+    if hiddenGUIsV2Active then return end
+    hiddenGUIsV2Active = true
+
+    -- Match KINOV SC v1: disable Roblox CoreGui types and hide LayerCollectors
+    -- in PlayerGui, gethui (when available), and CoreGui.
+    for _, coreType in ipairs(Enum.CoreGuiType:GetEnumItems()) do
+        if coreType ~= Enum.CoreGuiType.All then
+            local ok, wasEnabled = pcall(function()
+                return StarterGui:GetCoreGuiEnabled(coreType)
+            end)
+            if ok then
+                hiddenGUIsV2States[coreType] = wasEnabled
+            end
+            pcall(function()
+                StarterGui:SetCoreGuiEnabled(coreType, false)
+            end)
+        end
+    end
+
+    watchGuiContainerV2(PlayerGui)
+    local hiddenContainer
+    pcall(function()
+        if type(gethui) == 'function' then hiddenContainer = gethui() end
+    end)
+    if hiddenContainer then watchGuiContainerV2(hiddenContainer) end
+    pcall(function() watchGuiContainerV2(COREGUI) end)
+end
+
+local function unhideGuisV2()
+    hiddenGUIsV2Active = false
+    for _, conn in ipairs(hiddenGUIsV2Connections) do
+        pcall(function() conn:Disconnect() end)
+    end
+    table.clear(hiddenGUIsV2Connections)
+
+    for key, wasEnabled in pairs(hiddenGUIsV2States) do
+        if typeof(key) == 'Instance' then
+            if key.Parent then
+                pcall(function() key.Enabled = wasEnabled end)
+            end
+        else
+            pcall(function() StarterGui:SetCoreGuiEnabled(key, wasEnabled) end)
+        end
+    end
+    table.clear(hiddenGUIsV2States)
+end
+
+addcmd('hideguisv2', {}, function(args, speaker)
+    hideGuisV2()
+end)
+
+addcmd('unhideguisv2', {}, function(args, speaker)
+    unhideGuisV2()
 end)
 
 function deleteGuisAtPos()
