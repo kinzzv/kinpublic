@@ -5845,62 +5845,80 @@ end
 
 function CHMS(plr)
 	task.spawn(function()
-		for i,v in pairs(COREGUI:GetChildren()) do
-			if v.Name == plr.Name..'_CHMS' then
-				v:Destroy()
-			end
+		-- Remove any previous Chams instance for this player.
+		local folderName = plr.Name..'_CHMS'
+		local oldFolder = COREGUI:FindFirstChild(folderName)
+		if oldFolder then
+			oldFolder:Destroy()
 		end
-		wait()
-		if plr.Character and plr.Name ~= Players.LocalPlayer.Name and not COREGUI:FindFirstChild(plr.Name..'_CHMS') then
-			local ESPholder = Instance.new("Folder")
-			ESPholder.Name = plr.Name..'_CHMS'
-			ESPholder.Parent = COREGUI
-			repeat wait(1) until plr.Character and getRoot(plr.Character) and plr.Character:FindFirstChildOfClass("Humanoid")
-			for b,n in pairs (plr.Character:GetChildren()) do
-				if (n:IsA("BasePart")) then
-					local a = Instance.new("BoxHandleAdornment")
-					a.Name = plr.Name
-					a.Parent = ESPholder
-					a.Adornee = n
-					a.AlwaysOnTop = true
-					a.ZIndex = 10
-					a.Size = n.Size
-					a.Transparency = espTransparency
-					a.Color = plr.TeamColor
-				end
-			end
-			local addedFunc
-			local teamChange
-			local CHMSremoved
-			addedFunc = plr.CharacterAdded:Connect(function()
-				if CHMSenabled then
-					ESPholder:Destroy()
-					teamChange:Disconnect()
-					repeat wait(1) until getRoot(plr.Character) and plr.Character:FindFirstChildOfClass("Humanoid")
-					CHMS(plr)
-					addedFunc:Disconnect()
-				else
-					teamChange:Disconnect()
-					addedFunc:Disconnect()
-				end
-			end)
-			teamChange = plr:GetPropertyChangedSignal("TeamColor"):Connect(function()
-				if CHMSenabled then
-					ESPholder:Destroy()
-					addedFunc:Disconnect()
-					repeat wait(1) until getRoot(plr.Character) and plr.Character:FindFirstChildOfClass("Humanoid")
-					CHMS(plr)
-					teamChange:Disconnect()
-				else
-					teamChange:Disconnect()
-				end
-			end)
-			CHMSremoved = ESPholder.AncestryChanged:Connect(function()
-				teamChange:Disconnect()
-				addedFunc:Disconnect()
-				CHMSremoved:Disconnect()
-			end)
+
+		if not CHMSenabled or plr == Players.LocalPlayer or not plr.Parent then
+			return
 		end
+
+		-- Wait for a valid character, but stop if Chams is disabled or the player leaves.
+		local char = plr.Character
+		while CHMSenabled and plr.Parent and (not char or not getRoot(char) or not char:FindFirstChildOfClass('Humanoid')) do
+			task.wait(0.25)
+			char = plr.Character
+		end
+		if not CHMSenabled or not plr.Parent or not char then
+			return
+		end
+
+		local humanoid = char:FindFirstChildOfClass('Humanoid')
+		if not humanoid or humanoid.Health <= 0 then
+			return
+		end
+
+		-- KINOV SC-style Chams: one Highlight covers the whole character and
+		-- remains visible through geometry using AlwaysOnTop depth mode.
+		local chamsFolder = Instance.new('Folder')
+		chamsFolder.Name = folderName
+		chamsFolder.Parent = COREGUI
+
+		local highlight = Instance.new('Highlight')
+		highlight.Name = 'KINOV_Chams'
+		highlight.Adornee = char
+		highlight.Enabled = true
+		highlight.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+		highlight.FillTransparency = 0.5
+		highlight.OutlineTransparency = 0
+		highlight.FillColor = plr.TeamColor.Color
+		highlight.OutlineColor = plr.TeamColor.Color
+		highlight.Parent = chamsFolder
+
+		local addedFunc
+		local teamChange
+		local folderRemoved
+		local function disconnectChamsEvents()
+			if addedFunc then addedFunc:Disconnect() addedFunc = nil end
+			if teamChange then teamChange:Disconnect() teamChange = nil end
+			if folderRemoved then folderRemoved:Disconnect() folderRemoved = nil end
+		end
+
+		addedFunc = plr.CharacterAdded:Connect(function()
+			disconnectChamsEvents()
+			if chamsFolder and chamsFolder.Parent then
+				chamsFolder:Destroy()
+			end
+			if CHMSenabled and plr.Parent then
+				task.defer(CHMS, plr)
+			end
+		end)
+
+		teamChange = plr:GetPropertyChangedSignal('TeamColor'):Connect(function()
+			if highlight and highlight.Parent then
+				highlight.FillColor = plr.TeamColor.Color
+				highlight.OutlineColor = plr.TeamColor.Color
+			end
+		end)
+
+		folderRemoved = chamsFolder.AncestryChanged:Connect(function(_, parent)
+			if parent == nil then
+				disconnectChamsEvents()
+			end
+		end)
 	end)
 end
 
@@ -8727,8 +8745,28 @@ function StopFreecam()
 		if freecamSavedCameraCFrame then Camera.CFrame = freecamSavedCameraCFrame end
 		if freecamSavedCameraFocus then Camera.Focus = freecamSavedCameraFocus end
 	end
-	UserInputService.MouseBehavior = freecamSavedMouseBehavior
-	UserInputService.MouseIconEnabled = freecamSavedMouseIconEnabled
+	-- Always release the mouse when Freecam is disabled.
+	-- Restoring a previously locked MouseBehavior can leave the cursor stuck
+	-- and make mouse movement continue rotating the game camera.
+	UserInputService.MouseBehavior = Enum.MouseBehavior.Default
+	UserInputService.MouseIconEnabled = true
+
+	-- Re-apply after the camera controller has had a chance to process the
+	-- restored CameraType on the next scheduler step.
+	task.defer(function()
+		if not fcRunning then
+			UserInputService.MouseBehavior = Enum.MouseBehavior.Default
+			UserInputService.MouseIconEnabled = true
+		end
+	end)
+	task.delay(0.15, function()
+		if not fcRunning then
+			pcall(function()
+				UserInputService.MouseBehavior = Enum.MouseBehavior.Default
+				UserInputService.MouseIconEnabled = true
+			end)
+		end
+	end)
 
 	local state = freecamCharacterState
 	if state then
