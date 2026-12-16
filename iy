@@ -2984,7 +2984,6 @@ useFactorySettings = function()
 	espTransparency = 0.3
 	logsEnabled = false
 	jLogsEnabled = false
-	logsWebhook = nil
 	aliases = {}
 	binds = {}
 	WayPoints = {}
@@ -3091,7 +3090,6 @@ function saves()
 					if vtype(json.espTransparency, "number") then espTransparency = json.espTransparency else espTransparency = 0.3 end
 					if vtype(json.logsEnabled, "boolean") then logsEnabled = json.logsEnabled else logsEnabled = false end
 					if vtype(json.jLogsEnabled, "boolean") then jLogsEnabled = json.jLogsEnabled else jLogsEnabled = false end
-					if vtype(json.logsWebhook, "string") then logsWebhook = json.logsWebhook else logsWebhook = nil end
 					if vtype(json.aliases, "table") then aliases = json.aliases else aliases = {} end
 					if vtype(json.binds, "table") then binds = json.binds else binds = {} end
 					if vtype(json.spawnCmds, "table") then spawnCmds = json.spawnCmds end
@@ -3161,7 +3159,6 @@ function updatesaves()
 			espTransparency = espTransparency;
 			logsEnabled = logsEnabled;
 			jLogsEnabled = jLogsEnabled;
-			logsWebhook = logsWebhook;
 			aliases = aliases;
 			binds = binds or {};
 			WayPoints = AllWaypoints;
@@ -3987,39 +3984,10 @@ if not writefileExploit() then
 	notify("Saves", "Your exploit does not support read/write file. Your settings will not save.")
 end
 
-avatarcache = {}
-function sendChatWebhook(player, message)
-	if httprequest and vtype(logsWebhook, "string") then
-		local id = player.UserId
-		local avatar = avatarcache[id]
-		if not avatar then
-			local d = HttpService:JSONDecode(httprequest({
-				Url = "https://thumbnails.roblox.com/v1/users/avatar-headshot?userIds=" .. id .. "&size=420x420&format=Png&isCircular=false",
-				Method = "GET"
-			}).Body)["data"]
-			avatar = d and d[1].state == "Completed" and d[1].imageUrl or "https://raw.githubusercontent.com/infyiff/backup/refs/heads/main/assets/plain.png"
-			avatarcache[id] = avatar
-		end
-		local log = HttpService:JSONEncode({
-			content = message,
-			avatar_url = avatar,
-			username = formatUsername(player),
-			allowed_mentions = {parse = {}}
-		})
-		httprequest({
-			Url = logsWebhook,
-			Method = "POST",
-			Headers = {["Content-Type"] = "application/json"},
-			Body = log
-		})
-	end
-end
-
 ChatLog = function(player)
 	player.Chatted:Connect(function(message)
 		if logsEnabled == true then
 			CreateLabel(player.Name, message)
-			sendChatWebhook(player, message)
 		end
 	end)
 end
@@ -4636,7 +4604,6 @@ CMDs[#CMDs + 1] = {NAME = 'logs', DESC = 'Opens the logs GUI'}
 CMDs[#CMDs + 1] = {NAME = 'chatlogs / clogs', DESC = 'Log what people say or whisper'}
 CMDs[#CMDs + 1] = {NAME = 'joinlogs / jlogs', DESC = 'Log when people join'}
 CMDs[#CMDs + 1] = {NAME = 'savelogs', DESC = 'Saves all logs/text in console'}
-CMDs[#CMDs + 1] = {NAME = 'chatlogswebhook / logswebhook [url]', DESC = 'Set a Discord webhook for chatlogs to go to (provide no URL to disable this)'}
 CMDs[#CMDs + 1] = {NAME = 'chat / say [text]', DESC = 'Makes you chat a string (possible mute bypass)'}
 CMDs[#CMDs + 1] = {NAME = 'parrot', DESC = 'Copy and chat what anyone says'}
 CMDs[#CMDs + 1] = {NAME = 'unparrot', DESC = 'Undoes parrot'}
@@ -8544,6 +8511,7 @@ addcmd('unview',{'unspectate'},function(args, speaker)
 end)
 
 
+-- KINOV SC Freecam system (adapted to iy_kinov_fly command structure)
 fcRunning = false
 local Camera = workspace.CurrentCamera
 workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(function()
@@ -8553,255 +8521,225 @@ workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(function()
 	end
 end)
 
-local INPUT_PRIORITY = Enum.ContextActionPriority.High.Value
+local FREECAM_DEFAULT_SPEED = 40
+local FREECAM_FAST_MULTIPLIER = 2.2
+local FREECAM_SLOW_MULTIPLIER = 0.35
+local FREECAM_SENSITIVITY = 0.18
+local FREECAM_MIN_FOV = 10
+local FREECAM_MAX_FOV = 120
+local FREECAM_ZOOM_SPEED = 6
+local freecamSpeed = FREECAM_DEFAULT_SPEED
 
-Spring = {} do
-	Spring.__index = Spring
+local freecamTargetPos = Vector3.zero
+local freecamSmoothPos = Vector3.zero
+local freecamTargetYaw = 0
+local freecamTargetPitch = 0
+local freecamSmoothYaw = 0
+local freecamSmoothPitch = 0
+local freecamTargetFOV = 70
+local freecamSmoothFOV = 70
+local freecamSavedCameraType = Enum.CameraType.Custom
+local freecamSavedCameraSubject = nil
+local freecamSavedCameraFOV = 70
+local freecamSavedCameraCFrame = nil
+local freecamSavedCameraFocus = nil
+local freecamSavedMouseBehavior = Enum.MouseBehavior.Default
+local freecamSavedMouseIconEnabled = true
+local freecamRotating = false
+local freecamConnections = {}
+local freecamCharacterState = nil
 
-	function Spring.new(freq, pos)
-		local self = setmetatable({}, Spring)
-		self.f = freq
-		self.p = pos
-		self.v = pos*0
-		return self
-	end
-
-	function Spring:Update(dt, goal)
-		local f = self.f*2*math.pi
-		local p0 = self.p
-		local v0 = self.v
-
-		local offset = goal - p0
-		local decay = math.exp(-f*dt)
-
-		local p1 = goal + (v0*dt - offset*(f*dt + 1))*decay
-		local v1 = (f*dt*(offset*f - v0) + v0)*decay
-
-		self.p = p1
-		self.v = v1
-
-		return p1
-	end
-
-	function Spring:Reset(pos)
-		self.p = pos
-		self.v = pos*0
-	end
+local function freecamCanReadInput()
+	return UserInputService:GetFocusedTextBox() == nil
 end
 
-local cameraPos = Vector3.new()
-local cameraRot = Vector2.new()
-
-local velSpring = Spring.new(5, Vector3.new())
-local panSpring = Spring.new(5, Vector2.new())
-
-Input = {} do
-
-	keyboard = {
-		W = 0,
-		A = 0,
-		S = 0,
-		D = 0,
-		E = 0,
-		Q = 0,
-		Up = 0,
-		Down = 0,
-		LeftShift = 0,
-	}
-
-	mouse = {
-		Delta = Vector2.new(),
-	}
-
-	NAV_KEYBOARD_SPEED = Vector3.new(1, 1, 1)
-	PAN_MOUSE_SPEED = Vector2.new(1, 1)*(math.pi/64)
-	NAV_ADJ_SPEED = 0.75
-	NAV_SHIFT_MUL = 0.25
-
-	navSpeed = 1
-
-	function Input.Vel(dt)
-		navSpeed = math.clamp(navSpeed + dt*(keyboard.Up - keyboard.Down)*NAV_ADJ_SPEED, 0.01, 4)
-
-		local kKeyboard = Vector3.new(
-			keyboard.D - keyboard.A,
-			keyboard.E - keyboard.Q,
-			keyboard.S - keyboard.W
-		)*NAV_KEYBOARD_SPEED
-
-		local shift = UserInputService:IsKeyDown(Enum.KeyCode.LeftShift)
-
-		return (kKeyboard)*(navSpeed*(shift and NAV_SHIFT_MUL or 1))
-	end
-
-	function Input.Pan(dt)
-		local kMouse = mouse.Delta*PAN_MOUSE_SPEED
-		mouse.Delta = Vector2.new()
-		return kMouse
-	end
-
-	do
-		function Keypress(action, state, input)
-			keyboard[input.KeyCode.Name] = state == Enum.UserInputState.Begin and 1 or 0
+local function freecamBindMovement()
+	local function sinkMovement(_, state)
+		if state == Enum.UserInputState.Begin or state == Enum.UserInputState.End then
 			return Enum.ContextActionResult.Sink
 		end
-
-		function MousePan(action, state, input)
-			local delta = input.Delta
-			mouse.Delta = Vector2.new(-delta.y, -delta.x)
-			return Enum.ContextActionResult.Sink
-		end
-
-		function Zero(t)
-			for k, v in pairs(t) do
-				t[k] = v*0
-			end
-		end
-
-		function Input.StartCapture()
-			ContextActionService:BindActionAtPriority("FreecamKeyboard",Keypress,false,INPUT_PRIORITY,
-				Enum.KeyCode.W,
-				Enum.KeyCode.A,
-				Enum.KeyCode.S,
-				Enum.KeyCode.D,
-				Enum.KeyCode.E,
-				Enum.KeyCode.Q,
-				Enum.KeyCode.Up,
-				Enum.KeyCode.Down
-			)
-			ContextActionService:BindActionAtPriority("FreecamMousePan",MousePan,false,INPUT_PRIORITY,Enum.UserInputType.MouseMovement)
-		end
-
-		function Input.StopCapture()
-			navSpeed = 1
-			Zero(keyboard)
-			Zero(mouse)
-			ContextActionService:UnbindAction("FreecamKeyboard")
-			ContextActionService:UnbindAction("FreecamMousePan")
-		end
+		return Enum.ContextActionResult.Sink
 	end
+	ContextActionService:BindActionAtPriority("IY_KINOV_FreecamMovement", sinkMovement, false,
+		Enum.ContextActionPriority.High.Value,
+		Enum.KeyCode.W, Enum.KeyCode.A, Enum.KeyCode.S, Enum.KeyCode.D,
+		Enum.KeyCode.E, Enum.KeyCode.Q, Enum.KeyCode.Space
+	)
 end
 
-function GetFocusDistance(cameraFrame)
-	local znear = 0.1
-	local viewport = Camera.ViewportSize
-	local projy = 2*math.tan(cameraFov/2)
-	local projx = viewport.x/viewport.y*projy
-	local fx = cameraFrame.RightVector
-	local fy = cameraFrame.UpVector
-	local fz = cameraFrame.LookVector
+local function freecamUnbindMovement()
+	ContextActionService:UnbindAction("IY_KINOV_FreecamMovement")
+end
 
-	local minVect = Vector3.new()
-	local minDist = 512
+local function freecamRenderStep(dt)
+	if not fcRunning or not Camera then return end
 
-	for x = 0, 1, 0.5 do
-		for y = 0, 1, 0.5 do
-			local cx = (x - 0.5)*projx
-			local cy = (y - 0.5)*projy
-			local offset = fx*cx - fy*cy + fz
-			local origin = cameraFrame.p + offset*znear
-			local _, hit = workspace:FindPartOnRay(Ray.new(origin, offset.unit*minDist))
-			local dist = (hit - origin).magnitude
-			if minDist > dist then
-				minDist = dist
-				minVect = offset.unit
-			end
+	local lookAlpha = math.clamp(dt * 45, 0, 1)
+	local moveAlpha = math.clamp(dt * 14, 0, 1)
+	local fovAlpha = math.clamp(dt * 12, 0, 1)
+
+	freecamSmoothYaw += (freecamTargetYaw - freecamSmoothYaw) * lookAlpha
+	freecamSmoothPitch += (freecamTargetPitch - freecamSmoothPitch) * lookAlpha
+	freecamSmoothFOV += (freecamTargetFOV - freecamSmoothFOV) * fovAlpha
+
+	local targetRot = CFrame.fromEulerAnglesYXZ(freecamTargetPitch, freecamTargetYaw, 0)
+	local moveDir = Vector3.zero
+	if freecamCanReadInput() then
+		if UserInputService:IsKeyDown(Enum.KeyCode.W) then moveDir += targetRot.LookVector end
+		if UserInputService:IsKeyDown(Enum.KeyCode.S) then moveDir -= targetRot.LookVector end
+		if UserInputService:IsKeyDown(Enum.KeyCode.D) then moveDir += targetRot.RightVector end
+		if UserInputService:IsKeyDown(Enum.KeyCode.A) then moveDir -= targetRot.RightVector end
+		if UserInputService:IsKeyDown(Enum.KeyCode.E) or UserInputService:IsKeyDown(Enum.KeyCode.Space) then
+			moveDir += Vector3.yAxis
+		end
+		if UserInputService:IsKeyDown(Enum.KeyCode.Q) then moveDir -= Vector3.yAxis end
+	end
+
+	local speedMultiplier = 1
+	if freecamCanReadInput() then
+		if UserInputService:IsKeyDown(Enum.KeyCode.LeftShift) then
+			speedMultiplier = FREECAM_FAST_MULTIPLIER
+		elseif UserInputService:IsKeyDown(Enum.KeyCode.LeftControl) then
+			speedMultiplier = FREECAM_SLOW_MULTIPLIER
 		end
 	end
 
-	return fz:Dot(minVect)*minDist
-end
-
-local function StepFreecam(dt)
-	local vel = velSpring:Update(dt, Input.Vel(dt))
-	local pan = panSpring:Update(dt, Input.Pan(dt))
-
-	local zoomFactor = math.sqrt(math.tan(math.rad(70/2))/math.tan(math.rad(cameraFov/2)))
-
-	cameraRot = cameraRot + pan*Vector2.new(0.75, 1)*8*(dt/zoomFactor)
-	cameraRot = Vector2.new(math.clamp(cameraRot.x, -math.rad(90), math.rad(90)), cameraRot.y%(2*math.pi))
-
-	local cameraCFrame = CFrame.new(cameraPos)*CFrame.fromOrientation(cameraRot.x, cameraRot.y, 0)*CFrame.new(vel*Vector3.new(1, 1, 1)*64*dt)
-	cameraPos = cameraCFrame.p
-
-	Camera.CFrame = cameraCFrame
-	Camera.Focus = cameraCFrame*CFrame.new(0, 0, -GetFocusDistance(cameraCFrame))
-	Camera.FieldOfView = cameraFov
-end
-
-local PlayerState = {} do
-	mouseBehavior = ""
-	mouseIconEnabled = ""
-	cameraType = ""
-	cameraFocus = ""
-	cameraCFrame = ""
-	cameraFieldOfView = ""
-
-	function PlayerState.Push()
-		cameraFieldOfView = Camera.FieldOfView
-		Camera.FieldOfView = 70
-
-		cameraType = Camera.CameraType
-		Camera.CameraType = Enum.CameraType.Custom
-
-		cameraCFrame = Camera.CFrame
-		cameraFocus = Camera.Focus
-
-		mouseIconEnabled = UserInputService.MouseIconEnabled
-		UserInputService.MouseIconEnabled = true
-
-		mouseBehavior = UserInputService.MouseBehavior
-		UserInputService.MouseBehavior = Enum.MouseBehavior.Default
+	if moveDir.Magnitude > 0 then
+		freecamTargetPos += moveDir.Unit * freecamSpeed * speedMultiplier * dt
 	end
 
-	function PlayerState.Pop()
-		Camera.FieldOfView = 70
-
-		Camera.CameraType = cameraType
-		cameraType = nil
-
-		Camera.CFrame = cameraCFrame
-		cameraCFrame = nil
-
-		Camera.Focus = cameraFocus
-		cameraFocus = nil
-
-		UserInputService.MouseIconEnabled = mouseIconEnabled
-		mouseIconEnabled = nil
-
-		UserInputService.MouseBehavior = mouseBehavior
-		mouseBehavior = nil
-	end
+	freecamSmoothPos = freecamSmoothPos:Lerp(freecamTargetPos, moveAlpha)
+	Camera.FieldOfView = freecamSmoothFOV
+	Camera.CFrame = CFrame.new(freecamSmoothPos) * CFrame.fromEulerAnglesYXZ(freecamSmoothPitch, freecamSmoothYaw, 0)
+	Camera.Focus = Camera.CFrame * CFrame.new(0, 0, -512)
 end
 
 function StartFreecam(pos)
-	if fcRunning then
-		StopFreecam()
-	end
-	local cameraCFrame = Camera.CFrame
-	if pos then
-		cameraCFrame = pos
-	end
-	cameraRot = Vector2.new()
-	cameraPos = cameraCFrame.p
-	cameraFov = Camera.FieldOfView
+	if fcRunning then StopFreecam() end
+	Camera = workspace.CurrentCamera or Camera
+	if not Camera then return end
 
-	velSpring:Reset(Vector3.new())
-	panSpring:Reset(Vector2.new())
+	local startCFrame = Camera.CFrame
+	if typeof(pos) == "CFrame" then
+		startCFrame = pos
+	elseif typeof(pos) == "Vector3" then
+		startCFrame = CFrame.new(pos)
+	end
 
-	PlayerState.Push()
-	RunService:BindToRenderStep("Freecam", Enum.RenderPriority.Camera.Value, StepFreecam)
-	Input.StartCapture()
+	freecamSavedCameraType = Camera.CameraType
+	freecamSavedCameraSubject = Camera.CameraSubject
+	freecamSavedCameraFOV = Camera.FieldOfView
+	freecamSavedCameraCFrame = Camera.CFrame
+	freecamSavedCameraFocus = Camera.Focus
+	freecamSavedMouseBehavior = UserInputService.MouseBehavior
+	freecamSavedMouseIconEnabled = UserInputService.MouseIconEnabled
+
+	local character = Players.LocalPlayer.Character
+	local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+	local root = character and (character:FindFirstChild("HumanoidRootPart") or character:FindFirstChild("Torso"))
+	freecamCharacterState = {
+		Character = character,
+		Humanoid = humanoid,
+		Root = root,
+		WalkSpeed = humanoid and humanoid.WalkSpeed,
+		JumpPower = humanoid and humanoid.JumpPower,
+		UseJumpPower = humanoid and humanoid.UseJumpPower,
+		Anchored = root and root.Anchored,
+	}
+
+	freecamTargetPos = startCFrame.Position
+	freecamSmoothPos = startCFrame.Position
+	local pitch, yaw = startCFrame:ToOrientation()
+	freecamTargetYaw = yaw
+	freecamTargetPitch = pitch
+	freecamSmoothYaw = yaw
+	freecamSmoothPitch = pitch
+	freecamTargetFOV = freecamSavedCameraFOV
+	freecamSmoothFOV = freecamSavedCameraFOV
+	freecamRotating = false
+
+	Camera.CameraType = Enum.CameraType.Scriptable
+	UserInputService.MouseBehavior = Enum.MouseBehavior.Default
+	UserInputService.MouseIconEnabled = true
+	if humanoid then
+		humanoid.WalkSpeed = 0
+		if humanoid.UseJumpPower then humanoid.JumpPower = 0 end
+	end
+	if root then root.Anchored = true end
+
+	freecamBindMovement()
+	RunService:BindToRenderStep("IY_KINOV_Freecam", Enum.RenderPriority.Camera.Value, freecamRenderStep)
+
+	table.insert(freecamConnections, UserInputService.InputBegan:Connect(function(input, gameProcessed)
+		if not fcRunning or gameProcessed then return end
+		if input.UserInputType == Enum.UserInputType.MouseButton2 then
+			freecamRotating = true
+			UserInputService.MouseBehavior = Enum.MouseBehavior.LockCurrentPosition
+		elseif input.UserInputType == Enum.UserInputType.MouseButton3 then
+			freecamTargetFOV = 70
+		end
+	end))
+
+	table.insert(freecamConnections, UserInputService.InputEnded:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton2 then
+			freecamRotating = false
+			if fcRunning then UserInputService.MouseBehavior = Enum.MouseBehavior.Default end
+		end
+	end))
+
+	table.insert(freecamConnections, UserInputService.InputChanged:Connect(function(input, gameProcessed)
+		if not fcRunning then return end
+		if freecamRotating and input.UserInputType == Enum.UserInputType.MouseMovement then
+			local delta = input.Delta
+			local zoomScale = math.clamp(freecamSmoothFOV / 70, 0.15, 1.5)
+			freecamTargetYaw -= math.rad(delta.X * FREECAM_SENSITIVITY * zoomScale)
+			freecamTargetPitch = math.clamp(
+				freecamTargetPitch - math.rad(delta.Y * FREECAM_SENSITIVITY * zoomScale),
+				math.rad(-85), math.rad(85)
+			)
+		elseif input.UserInputType == Enum.UserInputType.MouseWheel and not gameProcessed and freecamCanReadInput() then
+			freecamTargetFOV = math.clamp(
+				freecamTargetFOV - (input.Position.Z * FREECAM_ZOOM_SPEED),
+				FREECAM_MIN_FOV, FREECAM_MAX_FOV
+			)
+		end
+	end))
+
 	fcRunning = true
 end
 
 function StopFreecam()
-    if not fcRunning then return end
-    Input.StopCapture()
-    RunService:UnbindFromRenderStep("Freecam")
-    PlayerState.Pop()
-    workspace.Camera.FieldOfView = 70
-    fcRunning = false
+	if not fcRunning then return end
+	fcRunning = false
+	freecamRotating = false
+	RunService:UnbindFromRenderStep("IY_KINOV_Freecam")
+	freecamUnbindMovement()
+	for _, connection in ipairs(freecamConnections) do
+		pcall(function() connection:Disconnect() end)
+	end
+	table.clear(freecamConnections)
+
+	Camera = workspace.CurrentCamera or Camera
+	if Camera then
+		Camera.CameraType = freecamSavedCameraType
+		Camera.CameraSubject = freecamSavedCameraSubject
+		Camera.FieldOfView = freecamSavedCameraFOV
+		if freecamSavedCameraCFrame then Camera.CFrame = freecamSavedCameraCFrame end
+		if freecamSavedCameraFocus then Camera.Focus = freecamSavedCameraFocus end
+	end
+	UserInputService.MouseBehavior = freecamSavedMouseBehavior
+	UserInputService.MouseIconEnabled = freecamSavedMouseIconEnabled
+
+	local state = freecamCharacterState
+	if state then
+		if state.Root and state.Root.Parent then state.Root.Anchored = state.Anchored end
+		if state.Humanoid and state.Humanoid.Parent then
+			state.Humanoid.WalkSpeed = state.WalkSpeed
+			if state.UseJumpPower ~= nil then state.Humanoid.UseJumpPower = state.UseJumpPower end
+			if state.JumpPower ~= nil then state.Humanoid.JumpPower = state.JumpPower end
+		end
+	end
+	freecamCharacterState = nil
 end
 
 addcmd("freecam", {"fcam", "fc"},function(args, speaker)
@@ -8848,9 +8786,9 @@ addcmd('unfreecam',{'nofreecam','unfc','nofc'},function(args, speaker)
 end)
 
 addcmd('freecamspeed',{'fcspeed'},function(args, speaker)
-	local FCspeed = args[1] or 1
-	if isNumber(FCspeed) then
-		NAV_KEYBOARD_SPEED = Vector3.new(FCspeed, FCspeed, FCspeed)
+	local FCspeed = tonumber(args[1])
+	if FCspeed and FCspeed > 0 then
+		freecamSpeed = math.clamp(FCspeed, 1, 500)
 	end
 end)
 
@@ -12514,13 +12452,6 @@ addcmd("joinlogs", {"jlogs"}, function(args, speaker)
 	logs:TweenPosition(UDim2.new(0, 0, 1, -265), "InOut", "Quart", 0.3, true, nil)
 end)
 
-addcmd("chatlogswebhook", {"logswebhook"}, function(args, speaker)
-	if not httprequest then
-		return notify("Incompatible Exploit", "Your exploit does not support this command (missing request)")
-	end
-	logsWebhook = args[1] or nil
-	updatesaves()
-end)
 
 flinging = false
 addcmd('fling',{},function(args, speaker)
@@ -13968,7 +13899,6 @@ if not isLegacyChat then
 				do_exec(message, Players.LocalPlayer)
 			end
 			eventEditor.FireEvent("OnChatted", player.Name, message)
-			sendChatWebhook(player, message)
 
 			if parroting then
 				if player == Players.LocalPlayer then return end
