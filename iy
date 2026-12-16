@@ -5741,185 +5741,125 @@ end)
 
 ESPenabled = false
 CHMSenabled = false
+ESPhealthEnabled = false
+ESPteamCheckEnabled = false
 
 function round(num, numDecimalPlaces)
 	local mult = 10^(numDecimalPlaces or 0)
 	return math.floor(num * mult + 0.5) / mult
 end
 
-function ESP(plr, logic)
+local function isESPTeammate(plr)
+	if not ESPteamCheckEnabled then return false end
+	local localPlayer = Players.LocalPlayer
+	if localPlayer.Team ~= nil and plr.Team ~= nil then
+		return localPlayer.Team == plr.Team
+	end
+	if not localPlayer.Neutral and not plr.Neutral then
+		return localPlayer.TeamColor == plr.TeamColor
+	end
+	return false
+end
+
+function ESP(plr)
 	task.spawn(function()
-		for i,v in pairs(COREGUI:GetChildren()) do
-			if v.Name == plr.Name..'_ESP' then
-				v:Destroy()
-			end
+		local folderName = plr.Name..'_ESP'
+		local old = COREGUI:FindFirstChild(folderName)
+		if old then old:Destroy() end
+		if not ESPenabled or plr == Players.LocalPlayer or not plr.Parent then return end
+		local char = plr.Character
+		while ESPenabled and plr.Parent and (not char or not getRoot(char) or not char:FindFirstChildOfClass('Humanoid')) do
+			task.wait(0.25)
+			char = plr.Character
 		end
-		wait()
-		if plr.Character and plr.Name ~= Players.LocalPlayer.Name and not COREGUI:FindFirstChild(plr.Name..'_ESP') then
-			local ESPholder = Instance.new("Folder")
-			ESPholder.Name = plr.Name..'_ESP'
-			ESPholder.Parent = COREGUI
-			repeat wait(1) until plr.Character and getRoot(plr.Character) and plr.Character:FindFirstChildOfClass("Humanoid")
-			for b,n in pairs (plr.Character:GetChildren()) do
-				if (n:IsA("BasePart")) then
-					local a = Instance.new("BoxHandleAdornment")
-					a.Name = plr.Name
-					a.Parent = ESPholder
-					a.Adornee = n
-					a.AlwaysOnTop = true
-					a.ZIndex = 10
-					a.Size = n.Size
-					a.Transparency = espTransparency
-					if logic == true then
-						a.Color = BrickColor.new(plr.TeamColor == Players.LocalPlayer.TeamColor and "Bright green" or "Bright red")
-					else
-						a.Color = plr.TeamColor
-					end
-				end
-			end
-			if plr.Character and plr.Character:FindFirstChild('Head') then
-				local BillboardGui = Instance.new("BillboardGui")
-				local TextLabel = Instance.new("TextLabel")
-				BillboardGui.Adornee = plr.Character.Head
-				BillboardGui.Name = plr.Name
-				BillboardGui.Parent = ESPholder
-				BillboardGui.Size = UDim2.new(0, 100, 0, 150)
-				BillboardGui.StudsOffset = Vector3.new(0, 1, 0)
-				BillboardGui.AlwaysOnTop = true
-				TextLabel.Parent = BillboardGui
-				TextLabel.BackgroundTransparency = 1
-				TextLabel.Position = UDim2.new(0, 0, 0, -50)
-				TextLabel.Size = UDim2.new(0, 100, 0, 100)
-				TextLabel.Font = Enum.Font.SourceSansSemibold
-				TextLabel.TextSize = 20
-				TextLabel.TextColor3 = Color3.new(1, 1, 1)
-				TextLabel.TextStrokeTransparency = 0
-				TextLabel.TextYAlignment = Enum.TextYAlignment.Bottom
-				TextLabel.Text = 'Name: '..plr.Name
-				TextLabel.ZIndex = 10
-				local espLoopFunc
-				local teamChange
-				local addedFunc
-				addedFunc = plr.CharacterAdded:Connect(function()
-					if ESPenabled then
-						espLoopFunc:Disconnect()
-						teamChange:Disconnect()
-						ESPholder:Destroy()
-						repeat wait(1) until getRoot(plr.Character) and plr.Character:FindFirstChildOfClass("Humanoid")
-						ESP(plr, logic)
-						addedFunc:Disconnect()
-					else
-						teamChange:Disconnect()
-						addedFunc:Disconnect()
-					end
-				end)
-				teamChange = plr:GetPropertyChangedSignal("TeamColor"):Connect(function()
-					if ESPenabled then
-						espLoopFunc:Disconnect()
-						addedFunc:Disconnect()
-						ESPholder:Destroy()
-						repeat wait(1) until getRoot(plr.Character) and plr.Character:FindFirstChildOfClass("Humanoid")
-						ESP(plr, logic)
-						teamChange:Disconnect()
-					else
-						teamChange:Disconnect()
-					end
-				end)
-				local function espLoop()
-					if COREGUI:FindFirstChild(plr.Name..'_ESP') then
-						if plr.Character and getRoot(plr.Character) and plr.Character:FindFirstChildOfClass("Humanoid") and Players.LocalPlayer.Character and getRoot(Players.LocalPlayer.Character) and Players.LocalPlayer.Character:FindFirstChildOfClass("Humanoid") then
-							local pos = math.floor((getRoot(Players.LocalPlayer.Character).Position - getRoot(plr.Character).Position).magnitude)
-							TextLabel.Text = 'Name: '..plr.Name..' | Health: '..round(plr.Character:FindFirstChildOfClass('Humanoid').Health, 1)..' | Studs: '..pos
-						end
-					else
-						teamChange:Disconnect()
-						addedFunc:Disconnect()
-						espLoopFunc:Disconnect()
-					end
-				end
-				espLoopFunc = RunService.RenderStepped:Connect(espLoop)
-			end
+		if not ESPenabled or not plr.Parent or not char or isESPTeammate(plr) then return end
+		local humanoid = char:FindFirstChildOfClass('Humanoid')
+		local head = char:FindFirstChild('Head') or getRoot(char)
+		if not humanoid or not head then return end
+
+		local holder = Instance.new('Folder')
+		holder.Name = folderName
+		holder.Parent = COREGUI
+
+		-- Chams are part of ESP and use a fixed red color.
+		local highlight = Instance.new('Highlight')
+		highlight.Name = 'KINOV_Chams'
+		highlight.Adornee = char
+		highlight.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+		highlight.FillTransparency = 0.5
+		highlight.OutlineTransparency = 0
+		highlight.FillColor = Color3.fromRGB(255, 35, 35)
+		highlight.OutlineColor = Color3.fromRGB(255, 35, 35)
+		highlight.Parent = holder
+
+		local billboard = Instance.new('BillboardGui')
+		billboard.Name = 'PlayerInfo'
+		billboard.Adornee = head
+		billboard.Size = UDim2.new(0, 220, 0, 66)
+		billboard.StudsOffset = Vector3.new(0, 3, 0)
+		billboard.AlwaysOnTop = true
+		billboard.Parent = holder
+
+		local layout = Instance.new('UIListLayout')
+		layout.FillDirection = Enum.FillDirection.Vertical
+		layout.HorizontalAlignment = Enum.HorizontalAlignment.Center
+		layout.VerticalAlignment = Enum.VerticalAlignment.Center
+		layout.Parent = billboard
+
+		local function makeLabel(name, order, height, font, size, color)
+			local label = Instance.new('TextLabel')
+			label.Name = name
+			label.LayoutOrder = order
+			label.Size = UDim2.new(1, 0, 0, height)
+			label.BackgroundTransparency = 1
+			label.TextColor3 = color
+			label.TextStrokeTransparency = 0.15
+			label.Font = font
+			label.TextSize = size
+			label.TextScaled = false
+			label.Parent = billboard
+			return label
 		end
+		local displayLabel = makeLabel('DisplayName', 1, 20, Enum.Font.GothamBold, 14, Color3.fromRGB(255,255,255))
+		local usernameLabel = makeLabel('Username', 2, 18, Enum.Font.Gotham, 12, Color3.fromRGB(200,205,215))
+		local healthLabel = makeLabel('Health', 3, 18, Enum.Font.Gotham, 12, Color3.fromRGB(120,255,120))
+		local function refreshText()
+			displayLabel.Text = plr.DisplayName
+			usernameLabel.Text = '@'..plr.Name
+			local currentHumanoid = plr.Character and plr.Character:FindFirstChildOfClass('Humanoid')
+			local showHealth = ESPhealthEnabled and currentHumanoid ~= nil
+			healthLabel.Visible = showHealth
+			if showHealth then
+				healthLabel.Text = 'Health: '..round(currentHumanoid.Health, 1)..' / '..round(currentHumanoid.MaxHealth, 1)
+			end
+			billboard.Enabled = ESPenabled and not isESPTeammate(plr)
+			highlight.Enabled = ESPenabled and not isESPTeammate(plr)
+		end
+		refreshText()
+		local renderConn
+		renderConn = RunService.RenderStepped:Connect(function()
+			if not holder.Parent or not plr.Parent or not ESPenabled then
+				if renderConn then renderConn:Disconnect() end
+				if holder.Parent then holder:Destroy() end
+				return
+			end
+			refreshText()
+		end)
+		local charConn = plr.CharacterAdded:Connect(function()
+			if renderConn then renderConn:Disconnect() end
+			if holder.Parent then holder:Destroy() end
+			if ESPenabled then task.defer(ESP, plr) end
+		end)
+		holder.Destroying:Connect(function()
+			if renderConn then renderConn:Disconnect() end
+			if charConn then charConn:Disconnect() end
+		end)
 	end)
 end
 
 function CHMS(plr)
-	task.spawn(function()
-		-- Remove any previous Chams instance for this player.
-		local folderName = plr.Name..'_CHMS'
-		local oldFolder = COREGUI:FindFirstChild(folderName)
-		if oldFolder then
-			oldFolder:Destroy()
-		end
-
-		if not CHMSenabled or plr == Players.LocalPlayer or not plr.Parent then
-			return
-		end
-
-		-- Wait for a valid character, but stop if Chams is disabled or the player leaves.
-		local char = plr.Character
-		while CHMSenabled and plr.Parent and (not char or not getRoot(char) or not char:FindFirstChildOfClass('Humanoid')) do
-			task.wait(0.25)
-			char = plr.Character
-		end
-		if not CHMSenabled or not plr.Parent or not char then
-			return
-		end
-
-		local humanoid = char:FindFirstChildOfClass('Humanoid')
-		if not humanoid or humanoid.Health <= 0 then
-			return
-		end
-
-		-- KINOV SC-style Chams: one Highlight covers the whole character and
-		-- remains visible through geometry using AlwaysOnTop depth mode.
-		local chamsFolder = Instance.new('Folder')
-		chamsFolder.Name = folderName
-		chamsFolder.Parent = COREGUI
-
-		local highlight = Instance.new('Highlight')
-		highlight.Name = 'KINOV_Chams'
-		highlight.Adornee = char
-		highlight.Enabled = true
-		highlight.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
-		highlight.FillTransparency = 0.5
-		highlight.OutlineTransparency = 0
-		highlight.FillColor = plr.TeamColor.Color
-		highlight.OutlineColor = plr.TeamColor.Color
-		highlight.Parent = chamsFolder
-
-		local addedFunc
-		local teamChange
-		local folderRemoved
-		local function disconnectChamsEvents()
-			if addedFunc then addedFunc:Disconnect() addedFunc = nil end
-			if teamChange then teamChange:Disconnect() teamChange = nil end
-			if folderRemoved then folderRemoved:Disconnect() folderRemoved = nil end
-		end
-
-		addedFunc = plr.CharacterAdded:Connect(function()
-			disconnectChamsEvents()
-			if chamsFolder and chamsFolder.Parent then
-				chamsFolder:Destroy()
-			end
-			if CHMSenabled and plr.Parent then
-				task.defer(CHMS, plr)
-			end
-		end)
-
-		teamChange = plr:GetPropertyChangedSignal('TeamColor'):Connect(function()
-			if highlight and highlight.Parent then
-				highlight.FillColor = plr.TeamColor.Color
-				highlight.OutlineColor = plr.TeamColor.Color
-			end
-		end)
-
-		folderRemoved = chamsFolder.AncestryChanged:Connect(function(_, parent)
-			if parent == nil then
-				disconnectChamsEvents()
-			end
-		end)
-	end)
+	-- Legacy command compatibility: Chams are now integrated into ESP.
+	if ESPenabled then ESP(plr) end
 end
 
 function Locate(plr)
@@ -8320,37 +8260,49 @@ addcmd('lastcommand',{'lastcmd'},function(args, speaker)
 end)
 
 addcmd('esp',{},function(args, speaker)
-	if not CHMSenabled then
-		ESPenabled = true
-		for i,v in pairs(Players:GetPlayers()) do
-			if v.Name ~= speaker.Name then
-				ESP(v)
-			end
-		end
-	else
-		notify('ESP','Disable chams (nochams) before using esp')
+	ESPhealthEnabled = false
+	ESPenabled = true
+	ESPteamCheckEnabled = false
+	for _,v in ipairs(Players:GetPlayers()) do
+		if v ~= speaker then ESP(v) end
 	end
 end)
 
 addcmd('espteam',{},function(args, speaker)
-	if not CHMSenabled then
-		ESPenabled = true
-		for i,v in pairs(Players:GetPlayers()) do
-			if v.Name ~= speaker.Name then
-				ESP(v, true)
+	ESPhealthEnabled = false
+	ESPenabled = true
+	ESPteamCheckEnabled = true
+	for _,v in ipairs(Players:GetPlayers()) do
+		if v ~= speaker then ESP(v) end
+	end
+end)
+
+addcmd('esphealth',{},function(args, speaker)
+	ESPhealthEnabled = true
+	for _,v in ipairs(Players:GetPlayers()) do
+		if v ~= speaker and ESPenabled then ESP(v) end
+	end
+end)
+
+addcmd('unesphealth',{},function(args, speaker)
+	ESPhealthEnabled = false
+	for _,folder in ipairs(COREGUI:GetChildren()) do
+		if folder.Name:sub(-4) == '_ESP' then
+			local info = folder:FindFirstChild('PlayerInfo')
+			if info then
+				local health = info:FindFirstChild('Health')
+				if health then health.Visible = false end
 			end
 		end
-	else
-		notify('ESP','Disable chams (nochams) before using esp')
 	end
 end)
 
 addcmd('noesp',{'unesp','unespteam'},function(args, speaker)
 	ESPenabled = false
-	for i,c in pairs(COREGUI:GetChildren()) do
-		if string.sub(c.Name, -4) == '_ESP' then
-			c:Destroy()
-		end
+	ESPhealthEnabled = false
+	ESPteamCheckEnabled = false
+	for _,c in ipairs(COREGUI:GetChildren()) do
+		if c.Name:sub(-4) == '_ESP' then c:Destroy() end
 	end
 end)
 
@@ -8429,28 +8381,12 @@ addcmd('unpartesp',{'nopartesp'},function(args, speaker)
 end)
 
 addcmd('chams',{},function(args, speaker)
-	if not ESPenabled then
-		CHMSenabled = true
-		for i,v in pairs(Players:GetPlayers()) do
-			if v.Name ~= speaker.Name then
-				CHMS(v)
-			end
-		end
-	else
-		notify('Chams','Disable ESP (noesp) before using chams')
-	end
+	if not ESPenabled then execCmd('esp') end
 end)
 
 addcmd('nochams',{'unchams'},function(args, speaker)
-	CHMSenabled = false
-	for i,v in pairs(Players:GetPlayers()) do
-		local chmsplr = v
-		for i,c in pairs(COREGUI:GetChildren()) do
-			if c.Name == chmsplr.Name..'_CHMS' then
-				c:Destroy()
-			end
-		end
-	end
+	-- Chams are integrated with ESP; disable ESP to remove them.
+	notify('Chams','Chams sekarang tergabung dengan ESP. Gunakan noesp untuk mematikannya.')
 end)
 
 addcmd('locate',{},function(args, speaker)
@@ -8757,14 +8693,6 @@ function StopFreecam()
 		if not fcRunning then
 			UserInputService.MouseBehavior = Enum.MouseBehavior.Default
 			UserInputService.MouseIconEnabled = true
-		end
-	end)
-	task.delay(0.15, function()
-		if not fcRunning then
-			pcall(function()
-				UserInputService.MouseBehavior = Enum.MouseBehavior.Default
-				UserInputService.MouseIconEnabled = true
-			end)
 		end
 	end)
 
@@ -13912,8 +13840,7 @@ Players.PlayerAdded:Connect(function(plr)
 	JoinLog(plr)
 	if isLegacyChat then ChatLog(plr) end
 	if ESPenabled then
-		repeat wait(1) until plr.Character and getRoot(plr.Character)
-		ESP(plr)
+		task.defer(ESP, plr)
 	end
 	if CHMSenabled then
 		repeat wait(1) until plr.Character and getRoot(plr.Character)
