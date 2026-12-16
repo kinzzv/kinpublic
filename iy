@@ -2954,7 +2954,7 @@ currentScroll = Color3.fromRGB(78,78,79)
 
 defaultGuiScale = IsOnMobile and 0.9 or 1
 defaultsettings = {
-	prefix = ';';
+	prefix = ',';
 	StayOpen = false;
 	guiScale = defaultGuiScale;
 	espTransparency = 0.3;
@@ -2977,7 +2977,7 @@ defaultsettings = {
 defaults = HttpService:JSONEncode(defaultsettings)
 nosaves = false
 useFactorySettings = function()
-	prefix = ';'
+	prefix = ','
 	StayOpen = false
 	guiScale = defaultGuiScale
 	KeepInfYield = true
@@ -3148,6 +3148,11 @@ function saves()
 end
 
 saves()
+
+-- Command Bar hotkey: comma (,). Keep the existing command engine/history/autocomplete.
+prefix = ','
+PrefixBox.Text = prefix
+Cmdbar.PlaceholderText = "Command Bar (,)"
 
 function updatesaves()
 	if nosaves == false and writefileExploit() then
