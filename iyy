@@ -4681,14 +4681,7 @@ CMDs[#CMDs + 1] = {NAME = '', DESC = ''}
 CMDs[#CMDs + 1] = {NAME = 'view / spectate [player]', DESC = 'View a player'}
 CMDs[#CMDs + 1] = {NAME = 'viewpart / viewp [part name]', DESC = 'View a part'}
 CMDs[#CMDs + 1] = {NAME = 'unview / unspectate', DESC = 'Stops viewing player/part'}
-CMDs[#CMDs + 1] = {NAME = 'freecam / fcam / fc', DESC = 'Allows you to freely move camera around the game'}
-CMDs[#CMDs + 1] = {NAME = 'freecampos / fcpos [X Y Z]', DESC = 'Moves / opens freecam in a certain position'}
-CMDs[#CMDs + 1] = {NAME = 'freecamwaypoint / fcwp [name]', DESC = 'Moves / opens freecam to a waypoint'}
-CMDs[#CMDs + 1] = {NAME = 'freecamgoto / fcgoto / fctp [player]', DESC = 'Moves / opens freecam to a player'}
-CMDs[#CMDs + 1] = {NAME = 'unfreecam / unfc', DESC = 'Disables freecam'}
-CMDs[#CMDs + 1] = {NAME = 'freecamspeed / fcspeed [num]', DESC = 'Adjusts freecam speed (default is 1)'}
-CMDs[#CMDs + 1] = {NAME = 'notifyfreecamposition / notifyfcpos', DESC = 'Notifies you your freecam coordinates'}
-CMDs[#CMDs + 1] = {NAME = 'copyfreecamposition / copyfcpos', DESC = 'Copies your freecam coordinates to your clipboard'}
+CMDs[#CMDs + 1] = {NAME = 'freecam / fc [speed]', DESC = 'KINOV SC Freecam toggle / set speed'}
 CMDs[#CMDs + 1] = {NAME = 'gotocamera / gotocam', DESC = 'Teleports you to the location of your camera'}
 CMDs[#CMDs + 1] = {NAME = 'tweengotocam / tgotocam', DESC = 'Tweens you to the location of your camera'}
 CMDs[#CMDs + 1] = {NAME = 'firstp', DESC = 'Forces camera to go into first person'}
@@ -8788,19 +8781,22 @@ addcmd('unview',{'unspectate'},function(args, speaker)
 end)
 
 
--- KINOV SC Freecam (adapted for Infinite Yield)
-local fcRunning = false
-local Camera = workspace.CurrentCamera
-local freecamSpeed = 40
-local freecamFastMultiplier = 2.2
-local freecamSlowMultiplier = 0.35
-local freecamSensitivity = 0.18
-local freecamLookSmoothness = 45
-local freecamMoveSmoothness = 14
-local freecamMinFOV = 10
-local freecamMaxFOV = 120
-local freecamZoomSpeed = 6
-local freecamFovSmoothness = 12
+-- KINOV SC Freecam subsystem (ported from KINOV SC source)
+-- Configuration and movement values follow the original KINOV SC Freecam.
+local KINOV_Freecam = {
+    Enabled = false,
+    Speed = 40,
+    FastMultiplier = 2.2,
+    SlowMultiplier = 0.35,
+    Sensitivity = 0.18,
+    LookSmoothness = 45,
+    MoveSmoothness = 14,
+    DefaultFOV = 70,
+    MinFOV = 10,
+    MaxFOV = 120,
+    ZoomSpeed = 6,
+    FovSmoothness = 12,
+}
 
 local freecamTargetPos = Vector3.zero
 local freecamSmoothPos = Vector3.zero
@@ -8810,237 +8806,203 @@ local freecamSmoothYaw = 0
 local freecamSmoothPitch = 0
 local freecamTargetFOV = 70
 local freecamSmoothFOV = 70
-local freecamSavedFOV = 70
-local freecamSavedCameraType = Enum.CameraType.Custom
-local freecamSavedCameraSubject = nil
-local freecamSavedMouseBehavior = Enum.MouseBehavior.Default
-local freecamSavedMouseIconEnabled = true
-local freecamRotating = false
-local freecamRenderConn = nil
-local freecamInputBeganConn = nil
-local freecamInputEndedConn = nil
-local freecamInputChangedConn = nil
+local savedCameraFOV = 70
+local savedCameraType = Enum.CameraType.Custom
+local savedCameraSubject = nil
+local isRotatingFreecam = false
+local kinovFreecamRenderConn = nil
+local kinovFreecamInputBeganConn = nil
+local kinovFreecamInputEndedConn = nil
+local kinovFreecamInputChangedConn = nil
+local freecamSavedRoot = nil
+local freecamSavedRootAnchored = false
+local freecamSavedHumanoid = nil
+local freecamSavedWalkSpeed = nil
+local freecamSavedJumpPower = nil
+local freecamSavedUseJumpPower = nil
 
-local function getFreecamCamera()
-    Camera = workspace.CurrentCamera or Camera
-    return Camera
+local function kinovFreecamInputBlocked()
+    return UserInputService:GetFocusedTextBox() ~= nil
 end
 
-local function stopFreecamConnections()
-    if freecamRenderConn then freecamRenderConn:Disconnect(); freecamRenderConn = nil end
-    if freecamInputBeganConn then freecamInputBeganConn:Disconnect(); freecamInputBeganConn = nil end
-    if freecamInputEndedConn then freecamInputEndedConn:Disconnect(); freecamInputEndedConn = nil end
-    if freecamInputChangedConn then freecamInputChangedConn:Disconnect(); freecamInputChangedConn = nil end
+local function disconnectKinovFreecamInputs()
+    if kinovFreecamRenderConn then kinovFreecamRenderConn:Disconnect(); kinovFreecamRenderConn = nil end
+    if kinovFreecamInputBeganConn then kinovFreecamInputBeganConn:Disconnect(); kinovFreecamInputBeganConn = nil end
+    if kinovFreecamInputEndedConn then kinovFreecamInputEndedConn:Disconnect(); kinovFreecamInputEndedConn = nil end
+    if kinovFreecamInputChangedConn then kinovFreecamInputChangedConn:Disconnect(); kinovFreecamInputChangedConn = nil end
 end
 
-function StartFreecam(pos)
-    if fcRunning then StopFreecam() end
+setFreecam = function(state)
+    state = state == true
+    if KINOV_Freecam.Enabled == state then
+        if not state then UserInputService.MouseBehavior = Enum.MouseBehavior.Default end
+        return
+    end
 
-    local cam = getFreecamCamera()
+    local cam = workspace.CurrentCamera
     if not cam then return end
+    local char = Players.LocalPlayer.Character
+    local hum = char and char:FindFirstChildOfClass('Humanoid')
+    local root = hum and hum.RootPart
 
-    local startCFrame = pos or cam.CFrame
-    freecamSavedCameraType = cam.CameraType
-    freecamSavedCameraSubject = cam.CameraSubject
-    freecamSavedFOV = cam.FieldOfView
-    freecamSavedMouseBehavior = UserInputService.MouseBehavior
-    freecamSavedMouseIconEnabled = UserInputService.MouseIconEnabled
+    if state then
+        savedCameraType = cam.CameraType
+        savedCameraFOV = cam.FieldOfView
+        savedCameraSubject = cam.CameraSubject
+        cam.CameraType = Enum.CameraType.Scriptable
 
-    freecamTargetPos = startCFrame.Position
-    freecamSmoothPos = startCFrame.Position
-    local pitch, yaw = startCFrame:ToOrientation()
-    freecamTargetYaw = yaw
-    freecamTargetPitch = pitch
-    freecamSmoothYaw = yaw
-    freecamSmoothPitch = pitch
-    freecamTargetFOV = freecamSavedFOV
-    freecamSmoothFOV = freecamSavedFOV
-    freecamRotating = false
+        freecamTargetFOV = savedCameraFOV
+        freecamSmoothFOV = savedCameraFOV
+        freecamTargetPos = cam.CFrame.Position
+        freecamSmoothPos = cam.CFrame.Position
 
-    cam.CameraType = Enum.CameraType.Scriptable
-    UserInputService.MouseBehavior = Enum.MouseBehavior.Default
-    UserInputService.MouseIconEnabled = true
-    fcRunning = true
+        local _, y, x = cam.CFrame:ToEulerAnglesYXZ()
+        freecamTargetYaw = y
+        freecamTargetPitch = x
+        freecamSmoothYaw = y
+        freecamSmoothPitch = x
 
-    freecamRenderConn = RunService.RenderStepped:Connect(function(dt)
-        if not fcRunning then return end
-        local currentCamera = getFreecamCamera()
-        if not currentCamera then return end
-
-        local lookAlpha = math.clamp(dt * freecamLookSmoothness, 0, 1)
-        local moveAlpha = math.clamp(dt * freecamMoveSmoothness, 0, 1)
-        local fovAlpha = math.clamp(dt * freecamFovSmoothness, 0, 1)
-
-        freecamSmoothYaw += (freecamTargetYaw - freecamSmoothYaw) * lookAlpha
-        freecamSmoothPitch += (freecamTargetPitch - freecamSmoothPitch) * lookAlpha
-        freecamSmoothFOV += (freecamTargetFOV - freecamSmoothFOV) * fovAlpha
-
-        local targetRotation = CFrame.fromEulerAnglesYXZ(freecamTargetPitch, freecamTargetYaw, 0)
-        local moveDirection = Vector3.zero
-        local typing = false
-        pcall(function() typing = isTyping() end)
-
-        if not typing then
-            if UserInputService:IsKeyDown(Enum.KeyCode.W) then moveDirection += targetRotation.LookVector end
-            if UserInputService:IsKeyDown(Enum.KeyCode.S) then moveDirection -= targetRotation.LookVector end
-            if UserInputService:IsKeyDown(Enum.KeyCode.D) then moveDirection += targetRotation.RightVector end
-            if UserInputService:IsKeyDown(Enum.KeyCode.A) then moveDirection -= targetRotation.RightVector end
-            if UserInputService:IsKeyDown(Enum.KeyCode.E) or UserInputService:IsKeyDown(Enum.KeyCode.Space) then
-                moveDirection += Vector3.yAxis
-            end
-            if UserInputService:IsKeyDown(Enum.KeyCode.Q) then
-                moveDirection -= Vector3.yAxis
-            end
+        freecamSavedRoot = root
+        if root then
+            freecamSavedRootAnchored = root.Anchored
+            root.Anchored = true
+        end
+        freecamSavedHumanoid = hum
+        if hum then
+            freecamSavedWalkSpeed = hum.WalkSpeed
+            freecamSavedJumpPower = hum.JumpPower
+            freecamSavedUseJumpPower = hum.UseJumpPower
+            hum.WalkSpeed = 0
+            hum.JumpPower = 0
         end
 
-        local speedMultiplier = 1
-        if UserInputService:IsKeyDown(Enum.KeyCode.LeftShift) then
-            speedMultiplier = freecamFastMultiplier
-        elseif UserInputService:IsKeyDown(Enum.KeyCode.LeftControl) then
-            speedMultiplier = freecamSlowMultiplier
-        end
-
-        if moveDirection.Magnitude > 0 then
-            freecamTargetPos += moveDirection.Unit * freecamSpeed * speedMultiplier * dt
-        end
-
-        freecamSmoothPos = freecamSmoothPos:Lerp(freecamTargetPos, moveAlpha)
-        currentCamera.FieldOfView = freecamSmoothFOV
-        currentCamera.CFrame = CFrame.new(freecamSmoothPos)
-            * CFrame.fromEulerAnglesYXZ(freecamSmoothPitch, freecamSmoothYaw, 0)
-    end)
-
-    freecamInputBeganConn = UserInputService.InputBegan:Connect(function(input, gameProcessed)
-        if not fcRunning or gameProcessed then return end
-        if input.UserInputType == Enum.UserInputType.MouseButton2 then
-            freecamRotating = true
-            UserInputService.MouseBehavior = Enum.MouseBehavior.LockCurrentPosition
-        elseif input.UserInputType == Enum.UserInputType.MouseButton3 then
-            freecamTargetFOV = 70
-        end
-    end)
-
-    freecamInputEndedConn = UserInputService.InputEnded:Connect(function(input)
-        if input.UserInputType == Enum.UserInputType.MouseButton2 then
-            freecamRotating = false
-            if fcRunning then UserInputService.MouseBehavior = Enum.MouseBehavior.Default end
-        end
-    end)
-
-    freecamInputChangedConn = UserInputService.InputChanged:Connect(function(input, gameProcessed)
-        if not fcRunning then return end
-        if freecamRotating and input.UserInputType == Enum.UserInputType.MouseMovement then
-            local delta = input.Delta
-            local zoomScale = math.clamp(freecamSmoothFOV / 70, 0.15, 1.5)
-            freecamTargetYaw -= math.rad(delta.X * freecamSensitivity * zoomScale)
-            freecamTargetPitch = math.clamp(
-                freecamTargetPitch - math.rad(delta.Y * freecamSensitivity * zoomScale),
-                math.rad(-85),
-                math.rad(85)
-            )
-        elseif input.UserInputType == Enum.UserInputType.MouseWheel and not gameProcessed then
-            freecamTargetFOV = math.clamp(
-                freecamTargetFOV - (input.Position.Z * freecamZoomSpeed),
-                freecamMinFOV,
-                freecamMaxFOV
-            )
-        end
-    end)
-end
-
-function StopFreecam()
-    if not fcRunning then
+        KINOV_Freecam.Enabled = true
         UserInputService.MouseBehavior = Enum.MouseBehavior.Default
-        stopFreecamConnections()
-        return
-    end
 
-    fcRunning = false
-    freecamRotating = false
-    stopFreecamConnections()
+        kinovFreecamRenderConn = RunService.RenderStepped:Connect(function(dt)
+            if not KINOV_Freecam.Enabled then return end
+            local camera = workspace.CurrentCamera
+            if not camera then return end
 
-    local cam = getFreecamCamera()
-    if cam then
-        cam.CameraType = freecamSavedCameraType or Enum.CameraType.Custom
-        if freecamSavedCameraSubject then
-            cam.CameraSubject = freecamSavedCameraSubject
+            if isRotatingFreecam and UserInputService.MouseBehavior ~= Enum.MouseBehavior.LockCurrentPosition then
+                UserInputService.MouseBehavior = Enum.MouseBehavior.LockCurrentPosition
+            end
+
+            local lookAlpha = math.clamp(dt * KINOV_Freecam.LookSmoothness, 0, 1)
+            local moveAlpha = math.clamp(dt * KINOV_Freecam.MoveSmoothness, 0, 1)
+            local fovAlpha = math.clamp(dt * KINOV_Freecam.FovSmoothness, 0, 1)
+
+            freecamSmoothYaw += (freecamTargetYaw - freecamSmoothYaw) * lookAlpha
+            freecamSmoothPitch += (freecamTargetPitch - freecamSmoothPitch) * lookAlpha
+            freecamSmoothFOV += (freecamTargetFOV - freecamSmoothFOV) * fovAlpha
+
+            local targetRot = CFrame.fromEulerAnglesYXZ(freecamTargetPitch, freecamTargetYaw, 0)
+            local moveDir = Vector3.zero
+            if not kinovFreecamInputBlocked() then
+                if UserInputService:IsKeyDown(Enum.KeyCode.W) then moveDir += targetRot.LookVector end
+                if UserInputService:IsKeyDown(Enum.KeyCode.S) then moveDir -= targetRot.LookVector end
+                if UserInputService:IsKeyDown(Enum.KeyCode.D) then moveDir += targetRot.RightVector end
+                if UserInputService:IsKeyDown(Enum.KeyCode.A) then moveDir -= targetRot.RightVector end
+                if UserInputService:IsKeyDown(Enum.KeyCode.E) or UserInputService:IsKeyDown(Enum.KeyCode.Space) then
+                    moveDir += Vector3.yAxis
+                end
+                if UserInputService:IsKeyDown(Enum.KeyCode.Q) then moveDir -= Vector3.yAxis end
+            end
+
+            local speedMult = 1
+            if not kinovFreecamInputBlocked() then
+                if UserInputService:IsKeyDown(Enum.KeyCode.LeftShift) then
+                    speedMult = KINOV_Freecam.FastMultiplier
+                elseif UserInputService:IsKeyDown(Enum.KeyCode.LeftControl) then
+                    speedMult = KINOV_Freecam.SlowMultiplier
+                end
+            end
+
+            if moveDir.Magnitude > 0 then
+                freecamTargetPos += moveDir.Unit * KINOV_Freecam.Speed * speedMult * dt
+            end
+
+            freecamSmoothPos = freecamSmoothPos:Lerp(freecamTargetPos, moveAlpha)
+            camera.FieldOfView = freecamSmoothFOV
+            camera.CFrame = CFrame.new(freecamSmoothPos)
+                * CFrame.fromEulerAnglesYXZ(freecamSmoothPitch, freecamSmoothYaw, 0)
+        end)
+
+        kinovFreecamInputBeganConn = UserInputService.InputBegan:Connect(function(input, gameProcessed)
+            if not KINOV_Freecam.Enabled then return end
+            if input.UserInputType == Enum.UserInputType.MouseButton2 and not gameProcessed and not kinovFreecamInputBlocked() then
+                isRotatingFreecam = true
+                UserInputService.MouseBehavior = Enum.MouseBehavior.LockCurrentPosition
+            elseif input.UserInputType == Enum.UserInputType.MouseButton3 and not gameProcessed and not kinovFreecamInputBlocked() then
+                freecamTargetFOV = KINOV_Freecam.DefaultFOV
+            end
+        end)
+
+        kinovFreecamInputEndedConn = UserInputService.InputEnded:Connect(function(input)
+            if input.UserInputType == Enum.UserInputType.MouseButton2 then
+                isRotatingFreecam = false
+                UserInputService.MouseBehavior = Enum.MouseBehavior.Default
+            end
+        end)
+
+        kinovFreecamInputChangedConn = UserInputService.InputChanged:Connect(function(input, gameProcessed)
+            if not KINOV_Freecam.Enabled then return end
+            if isRotatingFreecam and input.UserInputType == Enum.UserInputType.MouseMovement then
+                local delta = input.Delta
+                local zoomScale = math.clamp(freecamSmoothFOV / KINOV_Freecam.DefaultFOV, 0.15, 1.5)
+                freecamTargetYaw -= math.rad(delta.X * KINOV_Freecam.Sensitivity * zoomScale)
+                freecamTargetPitch = math.clamp(
+                    freecamTargetPitch - math.rad(delta.Y * KINOV_Freecam.Sensitivity * zoomScale),
+                    math.rad(-85),
+                    math.rad(85)
+                )
+            elseif input.UserInputType == Enum.UserInputType.MouseWheel and not gameProcessed and not kinovFreecamInputBlocked() then
+                local scrollDelta = input.Position.Z
+                freecamTargetFOV = math.clamp(
+                    freecamTargetFOV - (scrollDelta * KINOV_Freecam.ZoomSpeed),
+                    KINOV_Freecam.MinFOV,
+                    KINOV_Freecam.MaxFOV
+                )
+            end
+        end)
+    else
+        KINOV_Freecam.Enabled = false
+        isRotatingFreecam = false
+        disconnectKinovFreecamInputs()
+
+        cam.CameraType = savedCameraType
+        cam.CameraSubject = savedCameraSubject
+        cam.FieldOfView = savedCameraFOV
+        UserInputService.MouseBehavior = Enum.MouseBehavior.Default
+
+        if freecamSavedRoot and freecamSavedRoot.Parent then
+            freecamSavedRoot.Anchored = freecamSavedRootAnchored
         end
-        cam.FieldOfView = freecamSavedFOV or 70
-    end
-
-    UserInputService.MouseBehavior = Enum.MouseBehavior.Default
-    UserInputService.MouseIconEnabled = freecamSavedMouseIconEnabled
-end
-
-addcmd("freecam", {"fcam", "fc"},function(args, speaker)
-    local speed = tonumber(args[1])
-    if speed then freecamSpeed = math.clamp(speed, 1, 250) end
-    if fcRunning then StopFreecam() else StartFreecam() end
-end)
-
-addcmd("freecampos", {"fcpos", "fcp", "freecamposition", "fcposition"},function(args, speaker)
-    if not args[1] or not args[2] or not args[3] then
-        notify("Freecam", "Usage: freecampos [X] [Y] [Z]")
-        return
-    end
-    StartFreecam(CFrame.new(tonumber(args[1]), tonumber(args[2]), tonumber(args[3])))
-end)
-
-addcmd('freecamwaypoint',{'fcwp'},function(args, speaker)
-    local WPName = tostring(getstring(1, args)):lower()
-    if not speaker.Character then return end
-
-    for i, _ in pairs(WayPoints) do
-        local x, y, z = WayPoints[i].COORD[1], WayPoints[i].COORD[2], WayPoints[i].COORD[3]
-        if tostring(WayPoints[i].NAME):lower() == WPName then
-            StartFreecam(CFrame.new(x, y, z))
-            return
-        end
-    end
-
-    for i, _ in pairs(pWayPoints) do
-        if tostring(pWayPoints[i].NAME):lower() == WPName then
-            local waypointPosition = pWayPoints[i].COORD[1]
-            if waypointPosition and waypointPosition.Parent then
-                StartFreecam(CFrame.new(waypointPosition.Position))
-                return
+        if freecamSavedHumanoid and freecamSavedHumanoid.Parent then
+            if freecamSavedWalkSpeed ~= nil then freecamSavedHumanoid.WalkSpeed = freecamSavedWalkSpeed end
+            if freecamSavedJumpPower ~= nil then freecamSavedHumanoid.JumpPower = freecamSavedJumpPower end
+            if freecamSavedUseJumpPower ~= nil then
+                pcall(function() freecamSavedHumanoid.UseJumpPower = freecamSavedUseJumpPower end)
             end
         end
+        freecamSavedRoot = nil
+        freecamSavedHumanoid = nil
     end
-end)
+end
 
-addcmd('freecamgoto',{'fcgoto','freecamtp','fctp'},function(args, speaker)
-    local players = getPlayer(args[1], speaker)
-    for _, v in pairs(players) do
-        local targetPlayer = Players[v]
-        local root = targetPlayer and targetPlayer.Character and getRoot(targetPlayer.Character)
-        if root then StartFreecam(root.CFrame); break end
-    end
-end)
+-- Compatibility for existing Infinite Yield commands that stop freecam.
+function StopFreecam()
+    setFreecam(false)
+    UserInputService.MouseBehavior = Enum.MouseBehavior.Default
+end
 
-addcmd('unfreecam',{'nofreecam','unfc','nofc'},function(args, speaker)
-    StopFreecam()
-end)
-
-addcmd('freecamspeed',{'fcspeed'},function(args, speaker)
-    local speed = tonumber(args[1])
-    if speed then
-        freecamSpeed = math.clamp(speed, 1, 250)
-        notify("Freecam", "Speed set to " .. tostring(freecamSpeed))
-    end
-end)
-
-addcmd('notifyfreecamposition',{'notifyfcpos'},function(args, speaker)
-    if fcRunning then
-        local pos = getFreecamCamera().CFrame.Position
-        notify("Current Position", string.format("%d, %d, %d", math.round(pos.X), math.round(pos.Y), math.round(pos.Z)))
-    end
-end)
-
-addcmd('copyfreecamposition',{'copyfcpos'},function(args, speaker)
-    if fcRunning then
-        local pos = getFreecamCamera().CFrame.Position
-        toClipboard(string.format("%d, %d, %d", math.round(pos.X), math.round(pos.Y), math.round(pos.Z)))
+addcmd('freecam', {'fc'}, function(args, speaker)
+    local num = tonumber(args[1])
+    if num then
+        KINOV_Freecam.Speed = math.clamp(num, 5, 250)
+        if not KINOV_Freecam.Enabled then setFreecam(true) end
+    else
+        setFreecam(not KINOV_Freecam.Enabled)
     end
 end)
 
